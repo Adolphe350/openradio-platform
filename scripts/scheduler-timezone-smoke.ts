@@ -40,6 +40,7 @@ function baseConfig(timezone: string): LiqConfig {
     stationId: "station_test",
     stationName: `Smoke ${timezone}`,
     mountPath: "/test.mp3",
+    harborPort: 9000,
     sourcePassword: "source",
     icecastOutputPassword: "icecast",
     icecastHost: "icecast",

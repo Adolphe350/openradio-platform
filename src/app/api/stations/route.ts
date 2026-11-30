@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 
 import { requireApiUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
-import { normalizeMountPath } from "@/lib/stream";
+import { generateUniqueMountPath, isMountTaken, sanitizeMountPath } from "@/lib/mount";
 import { slugify } from "@/lib/slug";
 import { normalizeStationTimeZone } from "@/lib/timezones";
 
@@ -78,6 +78,16 @@ export async function POST(request: Request) {
 
   const slug = await resolveUniqueSlug(name);
 
+  let mountPath: string;
+  if (typeof body.mountPath === "string" && body.mountPath.trim().length > 0) {
+    mountPath = sanitizeMountPath(body.mountPath);
+    if (!mountPath || (await isMountTaken(mountPath))) {
+      return NextResponse.json({ error: "That stream address is already used by another station" }, { status: 409 });
+    }
+  } else {
+    mountPath = await generateUniqueMountPath(slug);
+  }
+
   const station = await db.station.create({
     data: {
       ownerId: auth.user.id,
@@ -88,10 +98,7 @@ export async function POST(request: Request) {
       language: typeof body.language === "string" ? body.language.trim() || "English" : "English",
       timezone: normalizeStationTimeZone(typeof body.timezone === "string" ? body.timezone : undefined, "UTC"),
       country: typeof body.country === "string" ? body.country.trim() || null : null,
-      mountPath:
-        typeof body.mountPath === "string" && body.mountPath.trim().length > 0
-          ? normalizeMountPath(body.mountPath.trim())
-          : normalizeMountPath(`/${slug}.mp3`),
+      mountPath,
       sourceUsername: "source",
       sourcePassword: crypto.randomBytes(12).toString("hex")
     }

@@ -59,12 +59,83 @@ stop_packager() {
 }
 
 shutdown_all() {
-  for f in "$STATE_DIR"/*.pid; do
+  for f in "$STATE_DIR"/*.pid "$STATE_DIR"/restream/*.pid; do
     [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null || true
   done
   exit 0
 }
 trap shutdown_all INT TERM
+
+# ── Restream (TikTok / YouTube / Facebook Live) ────────────────────────────
+# The app writes /restream/<stationId>.conf (MOUNT=/x.mp3, URL=rtmp://...)
+# when a creator turns on "Also stream to TikTok". Those platforms need video,
+# so we send a vertical 720x1280 picture with a moving sound wave + the audio.
+RESTREAM_DIR="${RESTREAM_DIR:-/restream}"
+RS_STATE="${STATE_DIR}/restream"
+mkdir -p "$RS_STATE"
+
+conf_value() {
+  # KEY=value lines; read literally (never sourced — values come from users)
+  sed -n "s/^$2=//p" "$1" | head -n 1
+}
+
+start_restream() {
+  id="$1"; mount="$2"; url="$3"
+  log "Restream ${id}: ${mount} -> $(printf '%s' "$url" | sed -E 's#(rtmps?://[^/]+/).*#\1***#')"
+  ffmpeg -hide_banner -nostdin -loglevel error \
+    -reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_delay_max 5 \
+    -i "${ICECAST_BASE}${mount}" \
+    -filter_complex "color=c=0x14161c:s=720x1280:r=15[bg];[0:a]showwaves=s=720x420:mode=cline:rate=15:colors=0xff4d4d,format=yuva420p[w];[bg][w]overlay=0:430:shortest=1,format=yuv420p[v]" \
+    -map "[v]" -map 0:a \
+    -c:v libx264 -preset veryfast -tune zerolatency -b:v 1000k -maxrate 1000k -bufsize 2000k -g 30 -keyint_min 30 \
+    -c:a aac -b:a 128k -ar 44100 -ac 2 \
+    -f flv "$url" &
+  echo "$!" > "$RS_STATE/$id.pid"
+}
+
+stop_restream() {
+  id="$1"
+  pid="$(cat "$RS_STATE/$id.pid" 2>/dev/null || true)"
+  if is_alive "$pid"; then
+    log "Restream ${id}: stopping"
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$RS_STATE/$id.pid" "$RS_STATE/$id.sum"
+}
+
+supervise_restreams() {
+  for conf in "$RESTREAM_DIR"/*.conf; do
+    [ -f "$conf" ] || continue
+    id="$(basename "$conf" .conf)"
+    mount="$(conf_value "$conf" MOUNT)"
+    url="$(conf_value "$conf" URL)"
+    slug="$(slug_for_mount "$mount")"
+    sum="$(cksum < "$conf")"
+    pid="$(cat "$RS_STATE/$id.pid" 2>/dev/null || true)"
+    if [ -z "$url" ] || ! grep -qx "$slug" "$STATE_DIR/active"; then
+      stop_restream "$id"          # station off air or no target
+    elif ! is_alive "$pid"; then
+      # back off 30s after a failed attempt (wrong/expired key) instead of
+      # hammering the platform every poll
+      last="$(cat "$RS_STATE/$id.started" 2>/dev/null || echo 0)"
+      now="$(date +%s)"
+      if [ $((now - last)) -ge 30 ]; then
+        start_restream "$id" "$mount" "$url"
+        echo "$now" > "$RS_STATE/$id.started"
+        echo "$sum" > "$RS_STATE/$id.sum"
+      fi
+    elif [ "$sum" != "$(cat "$RS_STATE/$id.sum" 2>/dev/null)" ]; then
+      stop_restream "$id"
+      start_restream "$id" "$mount" "$url"
+      echo "$sum" > "$RS_STATE/$id.sum"
+    fi
+  done
+  for pid_file in "$RS_STATE"/*.pid; do
+    [ -f "$pid_file" ] || continue
+    id="$(basename "$pid_file" .pid)"
+    [ -f "$RESTREAM_DIR/$id.conf" ] || stop_restream "$id"
+  done
+}
 
 log "HLS packager supervisor watching ${STATUS_URL}"
 while :; do
@@ -92,6 +163,8 @@ while :; do
       slug="$(basename "$pid_file" .pid)"
       grep -qx "$slug" "$STATE_DIR/active" || stop_packager "$slug"
     done
+
+    supervise_restreams
   fi
   sleep "$POLL_SECONDS"
 done

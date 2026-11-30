@@ -24,6 +24,10 @@ const envSchema = z.object({
   LIQ_INTERNAL_APP_URL: z.string().url().default("http://app:3000"),
   NGINX_GEO_DIR: z.string().default("/app/nginx-geo"),
   ICECAST_ACL_DIR: z.string().default("/app/icecast-acl"),
+  // Live input: app → liquidsoap:<Station.harborPort>/live/<stationId>
+  LIQUIDSOAP_HOST: z.string().default("liquidsoap"),
+  // "Also stream to TikTok": app writes <stationId>.conf here, the hls service reads it
+  RESTREAM_DIR: z.string().default("/app/restream"),
   // Email — all optional; if unset, reset links are logged to stdout
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),

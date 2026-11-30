@@ -40,6 +40,7 @@ export type LiqConfig = {
   stationId: string;
   stationName: string;
   mountPath: string;
+  harborPort: number;
   sourcePassword: string;
   icecastOutputPassword: string;
   icecastHost: string;
@@ -208,12 +209,17 @@ export function generateLiqScript(cfg: LiqConfig): string {
   lines.push(``);
 
   // ── Live input ────────────────────────────────────────────────────────────
-  // port=9000 is a placeholder: docker/liquidsoap/start.sh rewrites it to a
-  // unique port per station so many stations can run side by side.
-  lines.push(`# Live source — external encoder connects here`);
+  // Each station has its own harbor port (Station.harborPort) so many stations
+  // can run side by side. The marker tells docker/liquidsoap/start.sh not to
+  // rewrite it. The app sends live audio (browser "Go live" or an encoder via
+  // /api/source) to liquidsoap:<port>/live/<stationId>.
+  lines.push(`# openradio-harbor-port: fixed ${cfg.harborPort}`);
+  lines.push(`# Live source — "Go live" in the dashboard or an external encoder`);
   lines.push(`live_input = input.harbor(`);
   lines.push(`  "/live/${cfg.stationId}",`);
-  lines.push(`  port=9000,`);
+  lines.push(`  port=${cfg.harborPort},`);
+  lines.push(`  buffer=3.0,`);
+  lines.push(`  max=15.0,`);
   lines.push(`  user="source",`);
   lines.push(`  password="${liqEscape(cfg.sourcePassword)}")`);
   lines.push(``);

@@ -8,10 +8,11 @@ import { redirect } from "next/navigation";
 
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { normalizeMountPath } from "@/lib/stream";
 import { slugify } from "@/lib/slug";
 import { generateStationConfig } from "@/lib/generate-station-config";
 import { normalizeStationTimeZone } from "@/lib/timezones";
+import { generateUniqueMountPath, isMountTaken, sanitizeMountPath } from "@/lib/mount";
+import { removeStationConfig } from "@/lib/generate-station-config";
 
 function valueAsString(formData: FormData, key: string) {
   const value = formData.get(key);
@@ -99,8 +100,19 @@ export async function createStationAction(formData: FormData) {
     redirect("/dashboard/stations/new?error=Station%20name%20must%20be%20at%20least%203%20characters");
   }
 
-  const mountPath = normalizeMountPath(mountPathRaw || `/${slugify(name)}.mp3`);
   const slug = await generateUniqueStationSlug(name);
+
+  // Every station needs its own stream address. A custom one must be free;
+  // otherwise derive a free one from the (unique) slug.
+  let mountPath: string;
+  if (mountPathRaw) {
+    mountPath = sanitizeMountPath(mountPathRaw);
+    if (!mountPath || (await isMountTaken(mountPath))) {
+      redirect("/dashboard/stations/new?error=That%20stream%20address%20is%20already%20used%20by%20another%20station.%20Choose%20another%20or%20leave%20it%20blank.");
+    }
+  } else {
+    mountPath = await generateUniqueMountPath(slug);
+  }
 
   const station = await db.station.create({
     data: {
@@ -198,6 +210,7 @@ export async function deleteStationAction(formData: FormData) {
   await ensureOwnedStation(stationId, user.id);
 
   await db.station.delete({ where: { id: stationId } });
+  await removeStationConfig(stationId).catch(() => {});
 
   revalidatePath("/dashboard");
   redirect("/dashboard");

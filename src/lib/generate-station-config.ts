@@ -8,7 +8,7 @@
  * handled by /api/internal/sched-track/[stationId]/[blockId] per block.
  */
 
-import { writeFile, mkdir } from "fs/promises";
+import { writeFile, mkdir, rm } from "fs/promises";
 import path from "path";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -16,6 +16,71 @@ import { generateLiqScript, type LiqConfig } from "@/lib/liquidsoap";
 import { normalizeStationTimeZone } from "@/lib/timezones";
 
 const LIQ_CONFIG_DIR = env.LIQ_CONFIG_DIR;
+const HARBOR_BASE_PORT = 9000;
+
+/**
+ * Give the station a unique live-input port (Station.harborPort), lowest free
+ * one from 9000 up. The unique index makes concurrent allocations safe: a
+ * clash just retries with the next free port.
+ */
+export async function ensureHarborPort(stationId: string): Promise<number> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const current = await db.station.findUnique({ where: { id: stationId }, select: { harborPort: true } });
+    if (!current) throw new Error("Station not found");
+    if (current.harborPort) return current.harborPort;
+
+    const used = await db.station.findMany({
+      where: { harborPort: { not: null } },
+      select: { harborPort: true },
+      orderBy: { harborPort: "asc" },
+    });
+    let port = HARBOR_BASE_PORT;
+    for (const u of used) {
+      if (u.harborPort === port) port++;
+      else if ((u.harborPort ?? 0) > port) break;
+    }
+    try {
+      await db.station.update({ where: { id: stationId }, data: { harborPort: port } });
+      return port;
+    } catch {
+      // another station took this port at the same moment — try again
+    }
+  }
+  throw new Error("Could not allocate a live input port");
+}
+
+/** Stop a station's stream: Liquidsoap's supervisor stops it once the .liq is gone. */
+export async function removeStationConfig(stationId: string): Promise<void> {
+  await rm(path.join(LIQ_CONFIG_DIR, `${stationId}.liq`), { force: true });
+  await rm(path.join(env.RESTREAM_DIR, `${stationId}.conf`), { force: true });
+}
+
+/** Build the full RTMP target from the server URL + stream key the creator pasted. */
+export function buildRestreamTarget(url: string | null | undefined, key: string | null | undefined): string {
+  const server = (url ?? "").trim();
+  const streamKey = (key ?? "").trim();
+  if (!/^rtmps?:\/\//i.test(server) || /\s/.test(server + streamKey)) return "";
+  if (!streamKey) return server;
+  return server.endsWith("/") ? `${server}${streamKey}` : `${server}/${streamKey}`;
+}
+
+async function writeRestreamConfig(station: {
+  id: string;
+  mountPath: string;
+  restreamEnabled: boolean;
+  restreamUrl: string | null;
+  restreamKey: string | null;
+}) {
+  const target = station.restreamEnabled ? buildRestreamTarget(station.restreamUrl, station.restreamKey) : "";
+  const file = path.join(env.RESTREAM_DIR, `${station.id}.conf`);
+  if (!target) {
+    await rm(file, { force: true });
+    return;
+  }
+  const mount = station.mountPath.startsWith("/") ? station.mountPath : `/${station.mountPath}`;
+  await mkdir(env.RESTREAM_DIR, { recursive: true });
+  await writeFile(file, `MOUNT=${mount}\nURL=${target}\n`, { encoding: "utf8", mode: 0o600 });
+}
 
 function toLiquidsoapPath(trackPath: string | null | undefined): string {
   if (!trackPath) return "";
@@ -43,6 +108,15 @@ export async function generateStationConfig(stationId: string): Promise<void> {
 
   if (!station) return;
 
+  // Only stations that are ON AIR run a stream. Draft/paused stations use no
+  // server resources, which is what lets many stations share one server.
+  if (station.status !== "ACTIVE") {
+    await removeStationConfig(stationId);
+    return;
+  }
+
+  const harborPort = station.harborPort ?? (await ensureHarborPort(stationId));
+
   // Build schedule entries — blockId is required by the new hard-cut .liq generator
   const schedules = station.schedules.map((s) => ({
     blockId: s.id,
@@ -61,6 +135,7 @@ export async function generateStationConfig(stationId: string): Promise<void> {
     stationId: station.id,
     stationName: station.name,
     mountPath: station.mountPath,
+    harborPort,
     sourcePassword: station.sourcePassword,
     icecastOutputPassword: env.ICECAST_SOURCE_PASSWORD,
     icecastHost: env.STREAM_SOURCE_HOST,
@@ -115,4 +190,6 @@ export async function generateStationConfig(stationId: string): Promise<void> {
     allTrackLines.join("\n") + "\n",
     "utf8"
   );
+
+  await writeRestreamConfig(station);
 }

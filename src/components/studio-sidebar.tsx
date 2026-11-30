@@ -14,6 +14,7 @@ type Props = {
   isSuperAdmin: boolean;
   stations: SidebarStation[];
   signOut: () => Promise<void>;
+  switchToSimple?: (fd: FormData) => Promise<void>;
 };
 
 type NavItem = {
@@ -28,7 +29,7 @@ type NavItem = {
 
 const STATUS_LABEL: Record<string, string> = { ACTIVE: "On air", PAUSED: "Paused", DRAFT: "Off air" };
 
-export function StudioSidebar({ userName, userEmail, isSuperAdmin, stations, signOut }: Props) {
+export function StudioSidebar({ userName, userEmail, isSuperAdmin, stations, signOut, switchToSimple }: Props) {
   const pathname = usePathname() ?? "/dashboard";
   const searchParams = useSearchParams();
   const [open, setOpen] = useState(false);
@@ -197,6 +198,14 @@ export function StudioSidebar({ userName, userEmail, isSuperAdmin, stations, sig
         <ul>{tools.map(renderItem)}</ul>
         <p className="studio-nav-group">Account</p>
         <ul>{account.map(renderItem)}</ul>
+        {switchToSimple ? (
+          <form action={switchToSimple} className="easy-switch-back">
+            <input type="hidden" name="mode" value="simple" />
+            <button type="submit" className="btn btn-secondary btn-sm" title="Fewer buttons, plain words">
+              <Icon name="radio" size={16} /> Switch to Simple mode
+            </button>
+          </form>
+        ) : null}
       </nav>
 
       <div className="studio-side-foot">

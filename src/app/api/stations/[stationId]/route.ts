@@ -3,8 +3,8 @@ import { StationStatus } from "@prisma/client";
 
 import { requireApiUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
-import { generateStationConfig } from "@/lib/generate-station-config";
-import { normalizeMountPath } from "@/lib/stream";
+import { generateStationConfig, removeStationConfig } from "@/lib/generate-station-config";
+import { isMountTaken, sanitizeMountPath } from "@/lib/mount";
 import { normalizeStationTimeZone } from "@/lib/timezones";
 
 export async function GET(
@@ -62,6 +62,14 @@ export async function PATCH(
     return NextResponse.json({ error: "Station not found" }, { status: 404 });
   }
 
+  let mountPath: string | undefined;
+  if (typeof body.mountPath === "string" && body.mountPath.trim().length > 0) {
+    mountPath = sanitizeMountPath(body.mountPath);
+    if (!mountPath || (await isMountTaken(mountPath, stationId))) {
+      return NextResponse.json({ error: "That stream address is already used by another station" }, { status: 409 });
+    }
+  }
+
   const station = await db.station.update({
     where: { id: stationId },
     data: {
@@ -73,10 +81,7 @@ export async function PATCH(
       country: typeof body.country === "string" ? body.country.trim() || null : undefined,
       streamDescription:
         typeof body.streamDescription === "string" ? body.streamDescription.trim() || null : undefined,
-      mountPath:
-        typeof body.mountPath === "string" && body.mountPath.trim().length > 0
-          ? normalizeMountPath(body.mountPath.trim())
-          : undefined,
+      mountPath,
       status
     }
   });
@@ -105,5 +110,6 @@ export async function DELETE(
   }
 
   await db.station.delete({ where: { id: stationId } });
+  await removeStationConfig(stationId).catch(() => {});
   return NextResponse.json({ success: true });
 }

@@ -5,11 +5,12 @@
 # supervises each one independently, so any number of stations can be live
 # at the same time:
 #
-#  - Every station gets its OWN harbor (live input) port. Generated configs all
-#    say port=9000; two processes cannot bind the same port, so the second
-#    station used to crash with EADDRINUSE and the restart loop leaked orphan
-#    processes. We rewrite the port per station (9000, 9001, ...) and keep the
-#    assignment stable for the life of the container.
+#  - Every station gets its OWN harbor (live input) port. The app stores a
+#    unique Station.harborPort and writes it into the config with the marker
+#    "openradio-harbor-port: fixed <port>", so the app knows where to send
+#    live audio. Older configs all said port=9000 (two processes cannot bind
+#    the same port -> EADDRINUSE crash + orphan processes); for those we still
+#    rewrite the port to a free one from 20000 up, away from the DB range.
 #  - A station is restarted only when ITS .liq changes or ITS process dies.
 #    Other stations keep playing. Playlist (.m3u) edits need no restart:
 #    the generated playlists use reload_mode="watch".
@@ -26,7 +27,8 @@ CONFIG_DIR="/configs"
 MEDIA_DIR="/media"
 UPLOAD_DIR="/uploads"
 STATE_DIR="/tmp/openradio-stations"
-HARBOR_BASE_PORT="${LIQ_HARBOR_BASE_PORT:-9000}"
+HARBOR_BASE_PORT="${LIQ_LEGACY_BASE_PORT:-20000}"
+PORT_MARKER="openradio-harbor-port: fixed"
 POLL_SECONDS="${LIQ_POLL_SECONDS:-3}"
 
 echo "[openradio] Liquidsoap supervisor starting..."
@@ -39,6 +41,13 @@ wrap_config() {
   src="$1"
   dst="$2"
   port="$3"
+  if grep -q "$PORT_MARKER" "$src"; then
+    {
+      printf 'set("init.allow_root", true)\n'
+      sed -E 's/reload=([0-9]+)\./reload=\1/g' "$src"
+    } > "$dst"
+    return
+  fi
   {
     printf 'set("init.allow_root", true)\n'
     sed -E \
@@ -83,7 +92,8 @@ stop_station() {
 start_station() {
   id="$1"
   liq_file="$CONFIG_DIR/$id.liq"
-  port="$(station_port "$id")"
+  port="$(sed -n "s/.*${PORT_MARKER} \([0-9][0-9]*\).*/\1/p" "$liq_file" | head -n 1)"
+  [ -n "$port" ] || port="$(station_port "$id")"
   wrapped="$STATE_DIR/$id.root.liq"
   wrap_config "$liq_file" "$wrapped" "$port"
   echo "[openradio] Starting station $id (harbor port $port)"

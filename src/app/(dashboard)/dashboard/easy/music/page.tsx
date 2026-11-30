@@ -1,0 +1,94 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+
+import { Icon } from "@/components/icons";
+import { SongPreview, SongUploader } from "@/components/easy/song-uploader";
+import { SubmitButton } from "@/components/easy/easy-bits";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { loadEasyStation } from "@/lib/easy";
+import { deleteEasyTrackAction } from "../actions";
+
+export const metadata = { title: "Music – OpenRadio" };
+
+const PAGE = 100;
+
+export default async function EasyMusicPage({ searchParams }: { searchParams: Promise<{ s?: string; new?: string; q?: string; more?: string }> }) {
+  const user = await requireUser();
+  const { s, new: isNew, q, more } = await searchParams;
+  const { station } = await loadEasyStation(user.id, s);
+  if (!station) redirect("/dashboard");
+
+  const search = (q ?? "").trim();
+  const take = more ? PAGE * 10 : PAGE;
+  const where = {
+    stationId: station.id,
+    ...(search
+      ? { OR: [{ title: { contains: search, mode: "insensitive" as const } }, { artist: { contains: search, mode: "insensitive" as const } }] }
+      : {}),
+  };
+  const [total, tracks] = await Promise.all([
+    db.track.count({ where: { stationId: station.id } }),
+    db.track.findMany({ where, orderBy: { createdAt: "desc" }, take, select: { id: true, title: true, artist: true } }),
+  ]);
+
+  return (
+    <div className="easy-page">
+      {isNew ? (
+        <div className="easy-success" role="status">
+          <Icon name="check" size={20} /> <strong>{station.name}</strong> is created and on air! Now add some songs.
+        </div>
+      ) : null}
+
+      <h1 className="easy-title">Music</h1>
+      <p className="easy-lead">
+        Every song you add here plays on <strong>{station.name}</strong> automatically, in random order, all day and night.
+      </p>
+
+      <SongUploader stationId={station.id} />
+
+      <section className="easy-card">
+        <div className="easy-list-head">
+          <h2>
+            Your songs <span className="easy-count">{total}</span>
+          </h2>
+          {total > 10 ? (
+            <form className="easy-search" role="search">
+              <input type="hidden" name="s" value={station.id} />
+              <input name="q" defaultValue={search} placeholder="Find a song" aria-label="Find a song" />
+            </form>
+          ) : null}
+        </div>
+
+        {tracks.length === 0 ? (
+          <p className="easy-empty">{search ? "No song matches that." : "No songs yet. Add some above and they will appear here."}</p>
+        ) : (
+          <ul className="easy-songs">
+            {tracks.map((t) => (
+              <li key={t.id}>
+                <SongPreview src={`/api/audio/${t.id}`} />
+                <span className="easy-song-text">
+                  <strong>{t.title}</strong>
+                  {t.artist && t.artist !== "Unknown Artist" ? <span>{t.artist}</span> : null}
+                </span>
+                <form action={deleteEasyTrackAction}>
+                  <input type="hidden" name="stationId" value={station.id} />
+                  <input type="hidden" name="trackId" value={t.id} />
+                  <SubmitButton className="easy-icon-btn easy-danger" pendingText="…">
+                    <Icon name="x" size={16} />
+                    <span className="sr-only">Remove {t.title}</span>
+                  </SubmitButton>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+        {!more && !search && total > tracks.length ? (
+          <p className="easy-foot">
+            <Link href={`/dashboard/easy/music?s=${station.id}&more=1`}>Show more songs</Link>
+          </p>
+        ) : null}
+      </section>
+    </div>
+  );
+}

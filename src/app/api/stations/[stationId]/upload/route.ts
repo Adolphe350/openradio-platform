@@ -9,7 +9,9 @@ import { generateStationConfig } from "@/lib/generate-station-config";
 // Increase body size limit for file uploads (default is 1MB in Next.js)
 export const dynamic = "force-dynamic";
 
-const ALLOWED_MIME = ["audio/mpeg", "audio/mp3", "audio/flac", "audio/ogg", "audio/wav", "audio/x-wav", "audio/aac"];
+const ALLOWED_MIME = ["audio/mpeg", "audio/mp3", "audio/flac", "audio/x-flac", "audio/ogg", "audio/wav", "audio/x-wav", "audio/aac", "audio/mp4", "audio/x-m4a"];
+// Some phones/PCs send no type (or application/octet-stream): fall back to the extension.
+const MIME_BY_EXT: Record<string, string> = { mp3: "audio/mpeg", flac: "audio/flac", ogg: "audio/ogg", wav: "audio/wav", aac: "audio/aac", m4a: "audio/mp4" };
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ stationId: string }> }) {
   try {
@@ -34,8 +36,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sta
       return NextResponse.json({ error: `File too large (max ${env.MAX_UPLOAD_BYTES / 1024 / 1024} MB)` }, { status: 413 });
     }
 
-    if (!ALLOWED_MIME.includes(file.type)) {
-      return NextResponse.json({ error: "File type not allowed. Use MP3, FLAC, OGG, WAV, or AAC." }, { status: 415 });
+    const extGuess = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const fileType = ALLOWED_MIME.includes(file.type) ? file.type : (MIME_BY_EXT[extGuess] ?? file.type);
+    if (!ALLOWED_MIME.includes(fileType)) {
+      return NextResponse.json({ error: "This is not a song file. Use MP3, M4A, WAV, FLAC, OGG or AAC." }, { status: 415 });
     }
 
     const ext = file.name.split(".").pop()?.toLowerCase() ?? "mp3";
@@ -59,7 +63,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sta
           album: rawAlbum,
           filePath,
           fileSizeBytes: file.size,
-          mimeType: file.type,
+          mimeType: fileType,
           fileUrl: `/api/stations/${stationId}/files/${safeName}`,
         },
       });

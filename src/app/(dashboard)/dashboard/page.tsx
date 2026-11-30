@@ -4,6 +4,8 @@ import { db } from "@/lib/db";
 import { fetchIcecastStatus, findIcecastSource, normalizeIcecastSources } from "@/lib/icecast";
 import { Icon } from "@/components/icons";
 import { StudioClock } from "@/components/studio-clock";
+import { getUiMode } from "@/lib/ui-mode";
+import { EasyHome } from "./easy/easy-home";
 
 export const metadata = {
   title: "Dashboard - OpenRadio",
@@ -50,8 +52,12 @@ function timeAgo(date: Date) {
 const lampOf = (status: string) => (status === "ACTIVE" ? "on" : status === "PAUSED" ? "paused" : "off");
 const labelOf = (status: string) => (status === "ACTIVE" ? "On air" : status === "PAUSED" ? "Paused" : "Off air");
 
-export default async function DashboardPage() {
+export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ s?: string }> }) {
   const user = await requireUser();
+  if ((await getUiMode()) === "simple") {
+    const { s } = await searchParams;
+    return <EasyHome userId={user.id} userName={user.name} wanted={s} />;
+  }
 
   const stations = await db.station.findMany({
     where: { ownerId: user.id },

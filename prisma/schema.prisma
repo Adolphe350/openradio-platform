@@ -60,7 +60,13 @@ model Station {
   country           String?
   status            StationStatus @default(DRAFT)
   logoUrl           String?
-  mountPath         String
+  mountPath         String        @unique
+  /// Liquidsoap live-input port, unique per station (see docker/liquidsoap/start.sh)
+  harborPort        Int?          @unique
+  /// "Also stream to TikTok / YouTube / Facebook": RTMP server URL + stream key
+  restreamEnabled   Boolean       @default(false)
+  restreamUrl       String?
+  restreamKey       String?
   sourceUsername    String        @default("source")
   sourcePassword    String
   publicWebsiteUrl  String?

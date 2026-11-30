@@ -37,7 +37,7 @@ export async function GET(
 
   const items = podcast.episodes.map((ep) => {
     const enclosure = ep.fileUrl
-      ? `<enclosure url="${escapeXml(ep.fileUrl)}" length="${ep.sizeBytes ?? 0}" type="${ep.mimeType ?? "audio/mpeg"}" />`
+      ? `<enclosure url="${escapeXml(ep.fileUrl.startsWith("/") ? `${base}${ep.fileUrl}` : ep.fileUrl)}" length="${ep.sizeBytes ?? 0}" type="${ep.mimeType ?? "audio/mpeg"}" />`
       : "";
     return `
     <item>

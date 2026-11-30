@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { env } from "@/lib/env";
+import { openHarborSocket } from "@/lib/live-input";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +36,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
 
   const station = await db.station.findUnique({
     where: { id: stationId },
-    select: { id: true, mountPath: true, sourceUsername: true, sourcePassword: true },
+    select: { id: true, name: true, mountPath: true, harborPort: true, sourceUsername: true, sourcePassword: true },
   });
 
   if (!station) {
@@ -51,49 +51,50 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     });
   }
 
-  // Build Icecast upstream URL (internal)
-  const mountPath = station.mountPath.startsWith("/") ? station.mountPath : `/${station.mountPath}`;
-  const icecastUrl = `http://${env.STREAM_SOURCE_HOST}:${env.ICECAST_SOURCE_PORT}${mountPath}`;
-
-  // Forward relevant headers to Icecast
-  const fwdHeaders: Record<string, string> = {
-    Authorization: `Basic ${Buffer.from(`${station.sourceUsername}:${station.sourcePassword}`).toString("base64")}`,
-    "Content-Type": req.headers.get("content-type") || "audio/mpeg",
-    "User-Agent": req.headers.get("user-agent") || "OpenRadio-SourceProxy/1.0",
-  };
-
-  const iceMetaHeaders = ["ice-name", "ice-genre", "ice-bitrate", "ice-description", "ice-url", "ice-public", "icy-name", "icy-genre", "icy-br"];
-  for (const h of iceMetaHeaders) {
-    const v = req.headers.get(h);
-    if (v) fwdHeaders[h] = v;
+  // Live audio goes to the station's Liquidsoap live input (its own port),
+  // NOT straight to the Icecast mount: AutoDJ holds that mount, so Icecast
+  // would answer "Mountpoint in use". Liquidsoap puts the live show on air
+  // over the music and returns to the music when the encoder disconnects.
+  const contentType = req.headers.get("content-type") || "audio/mpeg";
+  if (!req.body) {
+    return new NextResponse("No audio received", { status: 400 });
   }
 
+  let socket: Awaited<ReturnType<typeof openHarborSocket>>;
   try {
-    const upstream = await fetch(icecastUrl, {
-      method: "PUT",
-      headers: fwdHeaders,
-      body: req.body,
-      // @ts-expect-error duplex is not in standard fetch types
-      duplex: "half",
-      cache: "no-store",
-    });
-
-    const respHeaders = new Headers();
-    respHeaders.set("Access-Control-Allow-Origin", "*");
-    if (upstream.headers.get("content-type")) {
-      respHeaders.set("Content-Type", upstream.headers.get("content-type")!);
-    }
-
-    return new NextResponse(upstream.body, {
-      status: upstream.status,
-      headers: respHeaders,
-    });
+    socket = await openHarborSocket(
+      { id: station.id, name: station.name, harborPort: station.harborPort, sourceUsername: station.sourceUsername, sourcePassword: station.sourcePassword },
+      contentType,
+    );
   } catch (err) {
     return new NextResponse(
-      JSON.stringify({ error: "Failed to connect to Icecast", detail: err instanceof Error ? err.message : "Unknown" }),
+      JSON.stringify({ error: "Could not reach the radio engine", detail: err instanceof Error ? err.message : "Unknown" }),
       { status: 502, headers: { "Content-Type": "application/json" } }
     );
   }
+
+  // Pump the encoder's audio into Liquidsoap until either side hangs up.
+  const reader = req.body.getReader();
+  let closed = false;
+  socket.on("close", () => {
+    closed = true;
+    reader.cancel().catch(() => {});
+  });
+  try {
+    while (!closed) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && !socket.write(Buffer.from(value))) {
+        await new Promise<void>((resolve) => socket.once("drain", () => resolve()));
+      }
+    }
+  } catch {
+    // encoder went away
+  } finally {
+    socket.end();
+  }
+
+  return new NextResponse(null, { status: 200, headers: { "Access-Control-Allow-Origin": "*" } });
 }
 
 // Also handle SOURCE method by routing through PUT logic (some encoders use SOURCE)
