@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import { createWriteStream, type WriteStream } from "fs";
+import http from "http";
 import { mkdir, rm, stat } from "fs/promises";
 import path from "path";
 
@@ -7,89 +8,155 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 
 /**
- * Records a browser live show: the same WebM/Opus pieces that go on air are
- * appended to a file. When the show ends the file is converted to MP3 (plays
- * everywhere: browsers, podcast apps, the radio's AutoDJ) and kept in the
- * station's "Recorded shows" until the presenter deletes it.
+ * "Record" button in the live studio.
+ *
+ * Records exactly what listeners hear: the station's own MP3 stream from
+ * Icecast (voice + songs + ads, already mixed and encoded), copied straight to
+ * a file, so there is nothing to convert afterwards. Only runs when the
+ * presenter presses Record; stops when they press it again or end the show.
  */
 
-export type ActiveRecording = { id: string; file: string; stream: WriteStream; startedAt: number };
+type Active = {
+  id: string;
+  stationId: string;
+  file: string;
+  out: WriteStream;
+  req: http.ClientRequest | null;
+  startedAt: number;
+  stopping: boolean;
+};
+
+const g = globalThis as unknown as { __openradioRec?: Map<string, Active> };
+const active = (g.__openradioRec ??= new Map<string, Active>());
 
 export function recordingsDir(stationId: string) {
   return path.join(env.UPLOAD_DIR, stationId, "recordings");
 }
 
-export async function startRecording(stationId: string, stationName: string): Promise<ActiveRecording> {
+export function recordingState(stationId: string): { id: string; startedAt: number } | null {
+  const r = active.get(stationId);
+  return r && !r.stopping ? { id: r.id, startedAt: r.startedAt } : null;
+}
+
+function connect(rec: Active, mount: string) {
+  if (rec.stopping) return;
+  const req = http.get(
+    { host: env.STREAM_SOURCE_HOST, port: env.ICECAST_SOURCE_PORT, path: mount, headers: { "User-Agent": "OpenRadio-Recorder" } },
+    (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        retry(rec, mount);
+        return;
+      }
+      res.on("data", (d: Buffer) => {
+        if (!rec.stopping) rec.out.write(d);
+      });
+      res.on("end", () => retry(rec, mount));
+      res.on("error", () => retry(rec, mount));
+    },
+  );
+  req.on("error", () => retry(rec, mount));
+  rec.req = req;
+}
+
+function retry(rec: Active, mount: string) {
+  if (rec.stopping) return;
+  rec.req = null;
+  setTimeout(() => connect(rec, mount), 1000); // stream hiccup: carry on in the same file
+}
+
+export async function startRecording(stationId: string): Promise<{ id: string; startedAt: number }> {
+  const existing = recordingState(stationId);
+  if (existing) return existing;
+
+  const station = await db.station.findUnique({ where: { id: stationId }, select: { name: true, mountPath: true } });
+  if (!station) throw new Error("Station not found");
+  const mount = station.mountPath.startsWith("/") ? station.mountPath : `/${station.mountPath}`;
+
   const dir = recordingsDir(stationId);
   await mkdir(dir, { recursive: true });
   const now = new Date();
-  const base = `${now.toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 7)}`;
-  const file = path.join(dir, `${base}.webm`);
-  const title = `${stationName} live – ${now.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC`;
-  const rec = await db.recording.create({
-    data: { stationId, status: "recording", title, filePath: file, mimeType: "audio/webm", startedAt: now },
+  const file = path.join(dir, `${now.toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 7)}.mp3`);
+  const title = `${station.name} – ${now.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC`;
+  const row = await db.recording.create({
+    data: { stationId, status: "recording", title, filePath: file, mimeType: "audio/mpeg", startedAt: now },
   });
-  const stream = createWriteStream(file, { flags: "a" });
-  stream.on("error", (err) => console.error("[recorder] write error", err));
-  return { id: rec.id, file, stream, startedAt: now.getTime() };
+
+  const out = createWriteStream(file, { flags: "a" });
+  out.on("error", (err) => console.error("[recorder] write error", err));
+  const rec: Active = { id: row.id, stationId, file, out, req: null, startedAt: now.getTime(), stopping: false };
+  active.set(stationId, rec);
+  connect(rec, mount);
+  return { id: rec.id, startedAt: rec.startedAt };
 }
 
-export function writeRecording(rec: ActiveRecording | null, chunk: Buffer) {
-  if (rec && !rec.stream.destroyed) rec.stream.write(chunk);
+/**
+ * Stop after `tailMs`: listeners hear everything a few seconds late, so we
+ * keep recording a moment longer to catch the last words.
+ */
+export function stopRecording(stationId: string, tailMs = 6000) {
+  const rec = active.get(stationId);
+  if (!rec || rec.stopping) return;
+  rec.stopping = true;
+  setTimeout(() => {
+    if (active.get(stationId) === rec) active.delete(stationId);
+    rec.req?.destroy();
+    rec.out.end(() => void finalize(rec.id, rec.file, Math.round((Date.now() - rec.startedAt - tailMs) / 1000)));
+  }, tailMs);
 }
 
-/** Close the file, then convert it to MP3 in the background. */
-export function finishRecording(rec: ActiveRecording | null) {
-  if (!rec) return;
-  const durationSec = Math.round((Date.now() - rec.startedAt) / 1000);
-  rec.stream.end(() => {
-    void processRecording(rec.id, rec.file, durationSec);
-  });
+async function finalize(id: string, file: string, durationSec: number) {
+  const size = await stat(file).then((s) => s.size).catch(() => 0);
+  if (size < 20_000) {
+    // under ~1 second of audio: nothing worth keeping
+    await rm(file, { force: true });
+    await db.recording.delete({ where: { id } }).catch(() => {});
+    return;
+  }
+  await db.recording
+    .update({ where: { id }, data: { status: "done", endedAt: new Date(), durationSec: Math.max(durationSec, 1), sizeBytes: size } })
+    .catch(() => {});
 }
 
-async function processRecording(id: string, webm: string, durationSec: number) {
+/** Older recordings saved as WebM (browser pieces): convert to MP3. */
+async function convertWebm(id: string, webm: string, durationSec: number) {
   const size = await stat(webm).then((s) => s.size).catch(() => 0);
-  if (size < 2000 || durationSec < 3) {
-    // nothing useful was recorded
+  if (size < 2000) {
     await rm(webm, { force: true });
     await db.recording.delete({ where: { id } }).catch(() => {});
     return;
   }
-  await db.recording.update({ where: { id }, data: { status: "processing", endedAt: new Date(), durationSec, sizeBytes: size } }).catch(() => {});
-
+  await db.recording.update({ where: { id }, data: { status: "processing" } }).catch(() => {});
   const mp3 = webm.replace(/\.webm$/, ".mp3");
   const ok = await new Promise<boolean>((resolve) => {
-    const p = spawn("nice", ["-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", webm, "-vn", "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "44100", mp3], {
-      stdio: ["ignore", "ignore", "pipe"],
+    const p = spawn("nice", ["-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", webm, "-vn", "-c:a", "libmp3lame", "-b:a", "128k", mp3], {
+      stdio: "ignore",
     });
-    let err = "";
-    p.stderr.on("data", (d) => (err = (err + String(d)).slice(-2000)));
     p.on("error", () => resolve(false));
-    p.on("close", (code) => {
-      if (code !== 0) console.error("[recorder] ffmpeg failed", code, err.slice(-500));
-      resolve(code === 0);
-    });
+    p.on("close", (code) => resolve(code === 0));
   });
-
   if (ok) {
     const mp3Size = await stat(mp3).then((s) => s.size).catch(() => 0);
-    await db.recording.update({ where: { id }, data: { status: "done", filePath: mp3, mimeType: "audio/mpeg", sizeBytes: mp3Size } }).catch(() => {});
+    await db.recording
+      .update({ where: { id }, data: { status: "done", filePath: mp3, mimeType: "audio/mpeg", sizeBytes: mp3Size, durationSec, endedAt: new Date() } })
+      .catch(() => {});
     await rm(webm, { force: true });
   } else {
-    // keep the original; browsers can still play WebM
-    await db.recording.update({ where: { id }, data: { status: "done" } }).catch(() => {});
+    await db.recording.update({ where: { id }, data: { status: "done", sizeBytes: size, durationSec } }).catch(() => {});
   }
 }
 
-/** After an app restart: finish recordings that were cut off mid-show. */
+/** After an app restart: close recordings that were cut off. */
 export async function recoverRecordings() {
   const stuck = await db.recording.findMany({
-    where: { status: { in: ["recording", "processing"] }, filePath: { endsWith: ".webm" } },
+    where: { status: { in: ["recording", "processing"] }, filePath: { not: null } },
     select: { id: true, filePath: true, startedAt: true, durationSec: true },
   });
   for (const r of stuck) {
+    if ([...active.values()].some((a) => a.id === r.id)) continue;
     const st = await stat(r.filePath!).catch(() => null);
     const guess = r.durationSec ?? (st ? Math.round((st.mtimeMs - r.startedAt.getTime()) / 1000) : 0);
-    await processRecording(r.id, r.filePath!, Math.max(guess, 0));
+    if (r.filePath!.endsWith(".webm")) await convertWebm(r.id, r.filePath!, Math.max(guess, 0));
+    else await finalize(r.id, r.filePath!, guess);
   }
 }

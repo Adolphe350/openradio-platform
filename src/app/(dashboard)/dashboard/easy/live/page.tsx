@@ -1,3 +1,4 @@
+import { access } from "fs/promises";
 import { redirect } from "next/navigation";
 
 import { Icon } from "@/components/icons";
@@ -23,12 +24,12 @@ export default async function EasyLivePage({
   const { station } = await loadEasyStation(user.id, s);
   if (!station) redirect("/dashboard");
 
-  const [tracks, rs, ads, recordings, podcasts] = await Promise.all([
+  const [allTracks, rs, ads, recordings, podcasts] = await Promise.all([
     db.track.findMany({
       where: { stationId: station.id },
       orderBy: { createdAt: "desc" },
       take: 1500,
-      select: { id: true, title: true, artist: true },
+      select: { id: true, title: true, artist: true, filePath: true, fileUrl: true },
     }),
     db.station.findUnique({
       where: { id: station.id },
@@ -47,15 +48,26 @@ export default async function EasyLivePage({
     }),
     db.podcast.findMany({ where: { ownerId: user.id }, orderBy: { createdAt: "desc" }, select: { id: true, title: true } }),
   ]);
+  // Only songs that can really play: their file is on the server (or hosted elsewhere)
+  const playable = (
+    await Promise.all(
+      allTracks.map(async (t) => {
+        if (t.filePath) return (await access(t.filePath).then(() => true, () => false)) ? t : null;
+        return t.fileUrl?.startsWith("http") ? t : null;
+      }),
+    )
+  )
+    .filter((t): t is NonNullable<typeof t> => t !== null)
+    .map(({ id, title, artist }) => ({ id, title, artist }));
   const hasKey = Boolean(rs?.restreamKey);
   const hasWallpaper = Boolean(await findWallpaper(station.id));
 
   return (
-    <div className="easy-page">
+    <div className="easy-page easy-page-wide">
       <h1 className="easy-title">Go live</h1>
       <p className="easy-lead">Talk to your listeners, play songs and ads, and record your show, right from this browser. No extra apps needed.</p>
 
-      <LiveStudio stationId={station.id} stationName={station.name} tracks={tracks} initialAds={ads} />
+      <LiveStudio stationId={station.id} stationName={station.name} tracks={playable} initialAds={ads} />
 
       {rec_done ? (
         <p className="easy-success" role="status">
@@ -63,6 +75,7 @@ export default async function EasyLivePage({
         </p>
       ) : null}
       {rec_error ? <p className="easy-error" role="alert">{rec_error}</p> : null}
+      <div className="easy-cols easy-cols-even">
       <RecordedShows
         stationId={station.id}
         podcasts={podcasts}
@@ -139,6 +152,7 @@ export default async function EasyLivePage({
           <p className="easy-hint">Untick and save when your TikTok LIVE is over, so it stops sending.</p>
         </form>
       </section>
+      </div>
     </div>
   );
 }

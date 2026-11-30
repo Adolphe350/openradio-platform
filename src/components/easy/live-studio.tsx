@@ -80,7 +80,10 @@ export function LiveStudio({
   const [shuffle, setShuffle] = useState(false);
   const [fade, setFade] = useState(5);
   const [filter, setFilter] = useState("");
-  const [record, setRecord] = useState(true);
+  const [recording, setRecording] = useState<{ startedAt: number } | null>(null);
+  const [recElapsed, setRecElapsed] = useState(0);
+  const [recBusy, setRecBusy] = useState(false);
+  const [recNote, setRecNote] = useState("");
   const [slowNet, setSlowNet] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [adPlaying, setAdPlaying] = useState<string | null>(null);
@@ -204,6 +207,13 @@ export function LiveStudio({
     const t = setInterval(() => setElapsed((Date.now() - startedAtRef.current) / 1000), 500);
     return () => clearInterval(t);
   }, [phase]);
+
+  useEffect(() => {
+    if (!recording) return;
+    setRecElapsed(0);
+    const t = setInterval(() => setRecElapsed((Date.now() - recording.startedAt) / 1000), 500);
+    return () => clearInterval(t);
+  }, [recording]);
 
   function cleanup() {
     try {
@@ -553,7 +563,7 @@ export function LiveStudio({
       const res = await fetch(`/api/stations/${stationId}/live`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "start", mimeType: mime, record }),
+        body: JSON.stringify({ action: "start", mimeType: mime }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not go live");
@@ -591,6 +601,9 @@ export function LiveStudio({
 
   function stopShow(message?: string) {
     phaseRef.current = "idle";
+    const wasRecording = recording !== null;
+    setRecording(null);
+    setRecNote(wasRecording ? "Your recording is saved under Recorded shows below." : "");
     // send what is still waiting, then hang up
     const rest = queueRef.current.splice(0);
     const finish = () =>
@@ -602,7 +615,7 @@ export function LiveStudio({
         .catch(() => null)
         .then(() => {
           // the recorded show appears in the list below once it is saved
-          if (record && !message) setTimeout(() => window.dispatchEvent(new Event("openradio:recordings")), 1500);
+          if (wasRecording) setTimeout(() => window.dispatchEvent(new Event("openradio:recordings")), 6000);
         });
     if (rest.length && !message) {
       fetch(`/api/stations/${stationId}/live/chunk`, {
@@ -625,6 +638,32 @@ export function LiveStudio({
     if (message) setError(message);
   }
 
+  // ── Record button: records what listeners hear, only when pressed ───────
+  async function toggleRecording() {
+    setRecBusy(true);
+    setRecNote("");
+    try {
+      const res = await fetch(`/api/stations/${stationId}/live`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "record", on: !recording }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not change recording");
+      if (data.recording) {
+        setRecording({ startedAt: Date.now() });
+      } else {
+        setRecording(null);
+        setRecNote("Recording saved. It appears under Recorded shows in a few seconds.");
+        setTimeout(() => window.dispatchEvent(new Event("openradio:recordings")), 8000);
+      }
+    } catch (e) {
+      setRecNote(e instanceof Error ? e.message : "Could not change recording");
+    } finally {
+      setRecBusy(false);
+    }
+  }
+
   const live = phase === "live";
   const holdProps =
     micMode === "hold"
@@ -645,116 +684,150 @@ export function LiveStudio({
 
   if (!live) {
     return (
-      <div className="easy-studio">
+      <div className="easy-console is-setup">
         <section className="easy-card easy-live-start">
           <h2>Go live on {stationName}</h2>
-          <ol className="easy-steps">
-            <li>Use headphones if you can, so the music does not echo into your microphone.</li>
-            <li>Choose how your microphone works (you can change it later):</li>
-          </ol>
-          <MicModePicker value={micMode} onChange={setMicMode} />
-          <label className="easy-check">
-            <input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />
-            Record my show, so I can play it again later or put it on my podcast
-          </label>
-          <ol className="easy-steps" start={3}>
-            <li>Press <strong>Go live</strong> and allow the microphone when your browser asks.</li>
-            <li>While you are live, your radio plays <strong>only you and the songs and ads you pick here</strong>. When you press <strong>End show</strong>, it goes back to its non-stop music.</li>
-          </ol>
+          <div className="easy-setup-grid">
+            <div>
+              <h3 className="easy-sub">1. How should your microphone work?</h3>
+              <MicModePicker value={micMode} onChange={setMicMode} />
+              <p className="easy-hint">You can change this during the show.</p>
+            </div>
+            <div>
+              <h3 className="easy-sub">2. Good to know</h3>
+              <ul className="easy-bullets">
+                <li>Use headphones if you can, so music does not echo into your microphone.</li>
+                <li>
+                  While you are live, your radio plays <strong>only you and the songs and ads you pick here</strong>. When you end the
+                  show it goes back to its non-stop music.
+                </li>
+                <li>
+                  Want to keep the show? Press <strong>Record</strong> during the show, and press it again to stop. Nothing is
+                  recorded unless you press it.
+                </li>
+              </ul>
+            </div>
+          </div>
+          {recNote ? <p className="easy-success" role="status">{recNote}</p> : null}
           {error ? <p className="easy-error" role="alert">{error}</p> : null}
           <button type="button" className="easy-btn easy-btn-live easy-btn-xl" onClick={goLive} disabled={phase !== "idle"}>
             <Icon name="mic" size={26} />
             {phase === "starting" ? "Connecting… (up to 15 seconds)" : "Go live"}
           </button>
         </section>
-        {adsPanel}
+        <div className="easy-col-side">{adsPanel}</div>
       </div>
     );
   }
 
   return (
-    <div className="easy-studio is-live">
-      <section className="easy-card easy-live-on" aria-live="polite">
-        <div className="easy-live-banner">
-          <span className="easy-onair-big"><span className="easy-lamp is-on" aria-hidden="true" /> YOU ARE LIVE</span>
-          {record ? <span className="easy-rec">● REC</span> : null}
-          <span className="easy-clock">{fmt(elapsed)}</span>
-          <button type="button" className="easy-btn easy-btn-danger" onClick={() => stopShow()}>
-            <Icon name="x" size={18} /> End show
-          </button>
+    <div className="easy-console is-live">
+      <header className="easy-live-banner" aria-live="polite">
+        <span className="easy-onair-big">
+          <span className="easy-lamp is-on" aria-hidden="true" /> YOU ARE LIVE
+        </span>
+        <span className="easy-clock">{fmt(elapsed)}</span>
+        <span className="easy-banner-now">
+          {adPlaying ? "Ad playing" : song ? `♪ ${song.title}` : "No music playing"} · Mic {micOn ? "ON" : "off"}
+        </span>
+        <button
+          type="button"
+          className={`easy-btn easy-rec-btn${recording ? " is-on" : ""}`}
+          onClick={toggleRecording}
+          disabled={recBusy}
+          aria-pressed={Boolean(recording)}
+        >
+          <span className="easy-rec-dot" aria-hidden="true" />
+          {recording ? `Recording ${fmt(recElapsed)} · Stop` : "Record"}
+        </button>
+        <button type="button" className="easy-btn easy-btn-danger" onClick={() => stopShow()}>
+          <Icon name="x" size={18} /> End show
+        </button>
+      </header>
+      {slowNet || recNote || error ? (
+        <div className="easy-console-notes">
+          {slowNet ? (
+            <p className="easy-warn" role="status">
+              Your internet is slow right now, so listeners may hear small gaps. Close other tabs or videos, or move closer to your Wi-Fi.
+            </p>
+          ) : null}
+          {recNote ? <p className="easy-hint" role="status">{recNote}</p> : null}
+          {error ? <p className="easy-error" role="alert">{error}</p> : null}
         </div>
+      ) : null}
+
+      <section className="easy-card easy-col-mic" aria-labelledby="mic-title">
+        <h3 id="mic-title">Microphone</h3>
+        <button type="button" className={`easy-btn easy-btn-xl easy-mic-btn ${micOn ? "is-on" : ""}`} aria-pressed={micOn} {...holdProps}>
+          <Icon name={micOn ? "mic" : "mute"} size={30} />
+          <span className="easy-mic-label">
+            {micMode === "hold" ? (micOn ? "Talking…" : "Hold to talk") : micOn ? "Mic is ON" : "Mic is OFF"}
+            <small>
+              {micMode === "hold"
+                ? micOn
+                  ? "let go to stop"
+                  : "or hold the Space bar"
+                : micOn
+                  ? "listeners hear you · click to turn off"
+                  : "listeners hear only music · click to talk"}
+            </small>
+          </span>
+        </button>
+        <div className="easy-meter-row">
+          <div className="easy-meter" aria-label="Microphone level">
+            <span style={{ width: `${Math.min(100, micLevel * 160)}%` }} className={voiceOpen ? "is-voice" : ""} />
+          </div>
+          <span className={`easy-voice-tag ${voiceOpen && micOn ? "is-on" : ""}`}>{voiceOpen ? "Voice" : "Quiet"}</span>
+        </div>
+        <MicModePicker
+          value={micMode}
+          onChange={(m) => {
+            setMicMode(m);
+            setMicOn(false);
+          }}
+        />
+        <label className="easy-check">
+          <input type="checkbox" checked={duck} onChange={(e) => setDuck(e.target.checked)} />
+          Lower the music while the mic is on
+        </label>
+        <label className="easy-field-compact">
+          <span>Clean-up of clicks &amp; background noise</span>
+          <select value={noiseFilter} onChange={(e) => setNoiseFilter(e.target.value as NoiseFilter)}>
+            <option value="normal">Normal (recommended)</option>
+            <option value="strong">Strong (noisy room)</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <label className="easy-field-compact">
+          <span>Mic volume</span>
+          <input type="range" min={0.5} max={3} step={0.1} value={micVol} onChange={(e) => setMicVol(Number(e.target.value))} />
+        </label>
+        {!hasGate ? <p className="easy-hint">This browser cannot run the click/noise filter. Chrome or Edge give the cleanest voice.</p> : null}
         <p className="easy-hint">Listeners hear you a few seconds later (usually 5–10 s). That is normal for online radio.</p>
-        {slowNet ? (
-          <p className="easy-warn" role="status">
-            Your internet is slow right now, so listeners may hear small gaps. Close other tabs or videos, or move closer to your Wi-Fi.
-          </p>
-        ) : null}
+      </section>
 
-        <div className="easy-mic">
-          <button
-            type="button"
-            className={`easy-btn easy-btn-xl easy-mic-btn ${micOn ? "is-on" : ""}`}
-            aria-pressed={micOn}
-            {...holdProps}
-          >
-            <Icon name={micOn ? "mic" : "mute"} size={28} />
-            {micMode === "hold"
-              ? micOn
-                ? "Talking… (let go to stop)"
-                : "Hold to talk"
-              : micOn
-                ? "Mic ON: listeners hear you. Click to turn off"
-                : "Mic OFF: listeners hear only music. Click to talk"}
+      <section className="easy-card easy-col-music" aria-labelledby="music-title">
+        <div className="easy-ads-head">
+          <h3 id="music-title">Music</h3>
+          <button type="button" className="easy-btn" onClick={() => setShowUpload((v) => !v)} aria-expanded={showUpload}>
+            <Icon name="upload" size={16} /> {showUpload ? "Hide upload" : "Add songs"}
           </button>
-          <div className="easy-meter-row">
-            <div className="easy-meter" aria-label="Microphone level">
-              <span style={{ width: `${Math.min(100, micLevel * 160)}%` }} className={voiceOpen ? "is-voice" : ""} />
-            </div>
-            <span className={`easy-voice-tag ${voiceOpen && micOn ? "is-on" : ""}`}>{voiceOpen ? "Voice" : "Quiet"}</span>
-          </div>
-          <div className="easy-mic-row">
-            <MicModePicker
-              value={micMode}
-              onChange={(m) => {
-                setMicMode(m);
-                setMicOn(false);
-              }}
-            />
-            <label className="easy-check">
-              <input type="checkbox" checked={duck} onChange={(e) => setDuck(e.target.checked)} />
-              Lower the music while the mic is on
-            </label>
-          </div>
-          <div className="easy-mic-row">
-            <label className="easy-inline">
-              Clean-up of clicks &amp; background noise
-              <select value={noiseFilter} onChange={(e) => setNoiseFilter(e.target.value as NoiseFilter)}>
-                <option value="normal">Normal (recommended)</option>
-                <option value="strong">Strong (noisy room)</option>
-                <option value="off">Off</option>
-              </select>
-            </label>
-            <label className="easy-inline">
-              Mic volume
-              <input type="range" min={0.5} max={3} step={0.1} value={micVol} onChange={(e) => setMicVol(Number(e.target.value))} />
-            </label>
-          </div>
-          {!hasGate ? <p className="easy-hint">This browser cannot run the click/noise filter. Chrome or Edge give the cleanest voice.</p> : null}
-          {micMode === "hold" ? <p className="easy-hint">Tip: on a computer you can also hold the <strong>Space</strong> bar to talk.</p> : null}
         </div>
+        {showUpload ? <SongUploader stationId={stationId} /> : null}
 
-        {error ? <p className="easy-error" role="alert">{error}</p> : null}
-
-        <div className="easy-deck">
-          <h3>Music</h3>
+        <div className={`easy-nowbox${song ? " is-on" : ""}`}>
           {song ? (
-            <div className="easy-playing">
-              <Icon name="wave" size={20} />
+            <>
+              <Icon name="wave" size={22} />
               <span className="easy-song-text">
                 <strong>{song.title}</strong>
                 <span>
+                  {song.artist && song.artist !== "Unknown Artist" ? `${song.artist} · ` : ""}
                   {fmt(songPos.t)} / {songPos.d ? fmt(songPos.d) : "…"}
                   {paused ? " · paused" : adPlaying ? " · paused for an ad" : ""}
+                </span>
+                <span className="easy-progress" aria-hidden="true">
+                  <span style={{ width: `${songPos.d ? Math.min(100, (songPos.t / songPos.d) * 100) : 0}%` }} />
                 </span>
               </span>
               <button type="button" className="easy-icon-btn" onClick={togglePause} aria-label={paused ? "Resume" : "Pause"}>
@@ -766,68 +839,68 @@ export function LiveStudio({
               <button type="button" className="easy-icon-btn" onClick={stopMusic} aria-label="Stop music">
                 <Icon name="x" size={16} />
               </button>
-            </div>
+            </>
           ) : tracks.length > 0 ? (
             <button type="button" className="easy-btn easy-btn-primary" onClick={() => void (shuffle ? playNext() : playSong(tracks[0]))}>
               <Icon name="play" size={18} /> Start the music
             </button>
-          ) : null}
+          ) : (
+            <span className="easy-hint">No songs yet. Press &quot;Add songs&quot;.</span>
+          )}
+        </div>
 
-          <div className="easy-deck-controls">
-            <label>
-              Music volume
-              <input type="range" min={0} max={1} step={0.05} value={musicVol} onChange={(e) => setMusicVol(Number(e.target.value))} />
-            </label>
-            <label className="easy-check">
-              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-              Auto: play the next song when one ends
-            </label>
-            <label className="easy-check">
-              <input type="checkbox" checked={shuffle} onChange={(e) => setShuffle(e.target.checked)} />
-              Shuffle
-            </label>
-            <div className="easy-inline">
-              Change songs with
-              <div className="easy-chips" role="radiogroup" aria-label="Fade between songs">
-                {FADES.map((f) => (
-                  <button key={f.v} type="button" role="radio" aria-checked={fade === f.v} className={fade === f.v ? "is-on" : ""} onClick={() => setFade(f.v)}>
-                    {f.v === 0 ? f.label : `${f.label} fade`}
-                  </button>
-                ))}
-              </div>
+        <div className="easy-deck-controls">
+          <label className="easy-field-compact">
+            <span>Music volume</span>
+            <input type="range" min={0} max={1} step={0.05} value={musicVol} onChange={(e) => setMusicVol(Number(e.target.value))} />
+          </label>
+          <label className="easy-check">
+            <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+            Auto: next song when one ends
+          </label>
+          <label className="easy-check">
+            <input type="checkbox" checked={shuffle} onChange={(e) => setShuffle(e.target.checked)} />
+            Shuffle
+          </label>
+          <div className="easy-inline">
+            Change songs with
+            <div className="easy-chips" role="radiogroup" aria-label="Fade between songs">
+              {FADES.map((f) => (
+                <button key={f.v} type="button" role="radio" aria-checked={fade === f.v} className={fade === f.v ? "is-on" : ""} onClick={() => setFade(f.v)}>
+                  {f.v === 0 ? f.label : `${f.label} fade`}
+                </button>
+              ))}
             </div>
           </div>
+        </div>
 
-          <div className="easy-actions">
-            <button type="button" className="easy-btn" onClick={() => setShowUpload((v) => !v)} aria-expanded={showUpload}>
-              <Icon name="upload" size={18} /> {showUpload ? "Hide upload" : "Add songs now"}
-            </button>
-            {tracks.length > 8 ? (
-              <input className="easy-filter" placeholder="Find a song" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find a song" />
-            ) : null}
-          </div>
-          {showUpload ? <SongUploader stationId={stationId} /> : null}
-
-          {tracks.length === 0 ? (
-            <p className="easy-empty">You have no songs yet. Use &quot;Add songs now&quot; above.</p>
-          ) : (
-            <ul className="easy-songs easy-songs-compact">
+        {tracks.length > 0 ? (
+          <>
+            <input
+              className="easy-filter"
+              placeholder={`Find a song (${tracks.length} songs)`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              aria-label="Find a song"
+            />
+            <ul className="easy-songs easy-songs-grid">
               {shown.map((t) => (
                 <li key={t.id} className={song?.id === t.id ? "is-playing" : undefined}>
-                  <button type="button" className="easy-icon-btn" onClick={() => void playSong(t)} aria-label={`Play ${t.title}`}>
-                    <Icon name={song?.id === t.id ? "wave" : "play"} size={18} />
+                  <button type="button" className="easy-song-pick" onClick={() => void playSong(t)} aria-label={`Play ${t.title}`}>
+                    <Icon name={song?.id === t.id ? "wave" : "play"} size={16} />
+                    <span className="easy-song-text">
+                      <strong>{t.title}</strong>
+                      {t.artist && t.artist !== "Unknown Artist" ? <span>{t.artist}</span> : null}
+                    </span>
                   </button>
-                  <span className="easy-song-text">
-                    <strong>{t.title}</strong>
-                    {t.artist && t.artist !== "Unknown Artist" ? <span>{t.artist}</span> : null}
-                  </span>
                 </li>
               ))}
             </ul>
-          )}
-        </div>
+          </>
+        ) : null}
       </section>
-      {adsPanel}
+
+      <div className="easy-col-side">{adsPanel}</div>
     </div>
   );
 }

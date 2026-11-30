@@ -3,7 +3,7 @@ import net from "net";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { ensureHarborPort, generateStationConfig } from "@/lib/generate-station-config";
-import { finishRecording, startRecording, writeRecording, type ActiveRecording } from "@/lib/live-recorder";
+import { stopRecording } from "@/lib/live-recorder";
 
 /**
  * Live input → Liquidsoap harbor (liquidsoap:<Station.harborPort>/live/<id>).
@@ -67,7 +67,7 @@ export async function openHarborSocket(station: LiveStation, contentType: string
 // open and write the chunks into it. The app runs as a single Node process,
 // so an in-memory map is enough.
 
-type Session = { socket: net.Socket; userId: string; lastChunkAt: number; watchdog: NodeJS.Timeout; recording: ActiveRecording | null; lastSeq: number };
+type Session = { socket: net.Socket; userId: string; lastChunkAt: number; watchdog: NodeJS.Timeout; lastSeq: number };
 
 const globalForLive = globalThis as unknown as { __openradioLive?: Map<string, Session> };
 const sessions = (globalForLive.__openradioLive ??= new Map<string, Session>());
@@ -82,8 +82,7 @@ export function isLive(stationId: string) {
 function endSession(stationId: string, s: Session) {
   if (sessions.get(stationId) === s) sessions.delete(stationId);
   clearInterval(s.watchdog);
-  finishRecording(s.recording);
-  s.recording = null;
+  stopRecording(stationId, 3000); // the show is over: close its recording
 }
 
 export function stopLive(stationId: string) {
@@ -94,11 +93,7 @@ export function stopLive(stationId: string) {
   setTimeout(() => s.socket.destroy(), 1000);
 }
 
-export function liveRecordingId(stationId: string): string | null {
-  return sessions.get(stationId)?.recording?.id ?? null;
-}
-
-export async function startLive(stationId: string, userId: string, contentType: string, opts: { record?: boolean } = {}) {
+export async function startLive(stationId: string, userId: string, contentType: string) {
   stopLive(stationId);
   const station = await db.station.findUnique({
     where: { id: stationId },
@@ -132,19 +127,9 @@ export async function startLive(stationId: string, userId: string, contentType: 
   socket.setNoDelay(true);
   socket.setKeepAlive(true, 10_000);
 
-  let recording: ActiveRecording | null = null;
-  if (opts.record) {
-    const st = await db.station.findUnique({ where: { id: stationId }, select: { name: true } });
-    recording = await startRecording(stationId, st?.name ?? "Live show").catch((err) => {
-      console.error("[live] could not start recording", err);
-      return null;
-    });
-  }
-
   const session: Session = {
     socket,
     userId,
-    recording,
     lastSeq: -1,
     lastChunkAt: Date.now(),
     watchdog: setInterval(() => {
@@ -168,6 +153,5 @@ export function pushLiveChunk(stationId: string, userId: string, chunk: Buffer, 
     s.lastSeq = seq;
   }
   s.socket.write(chunk);
-  writeRecording(s.recording, chunk);
   return true;
 }

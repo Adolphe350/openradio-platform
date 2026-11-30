@@ -39,14 +39,17 @@ export default async function EasyPodcastPage({ params }: { params: Promise<{ po
         </a>
       </div>
 
-      <EpisodeMaker podcastId={podcast.id} />
+      <div className="easy-cols easy-cols-side-left">
+      <div className="easy-col-side">
+        <EpisodeMaker podcastId={podcast.id} />
+      </div>
 
-      <section className="easy-card">
+      <section className="easy-card easy-col-main">
         <div className="easy-list-head">
           <h2>Episodes <span className="easy-count">{podcast.episodes.length}</span></h2>
         </div>
         {podcast.episodes.length === 0 ? (
-          <p className="easy-empty">No episodes yet. Record or upload your first one above.</p>
+          <p className="easy-empty">No episodes yet. Record or upload your first one with the box on the left.</p>
         ) : (
           <ul className="easy-episodes">
             {podcast.episodes.map((ep) => (
@@ -69,6 +72,8 @@ export default async function EasyPodcastPage({ params }: { params: Promise<{ po
           </ul>
         )}
       </section>
+
+      </div>
 
       <details className="easy-card easy-help">
         <summary>Put this podcast on Spotify or Apple Podcasts</summary>

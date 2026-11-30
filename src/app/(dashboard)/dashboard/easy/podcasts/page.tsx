@@ -22,6 +22,8 @@ export default async function EasyPodcastsPage({ searchParams }: { searchParams:
       <h1 className="easy-title">Podcasts</h1>
       <p className="easy-lead">A podcast is a show people can listen to any time. Record it here or upload a file.</p>
 
+      <div className="easy-cols easy-cols-side-right">
+      <div className="easy-col-main">
       {podcasts.length > 0 ? (
         <div className="easy-tiles">
           {podcasts.map((p) => (
@@ -34,9 +36,15 @@ export default async function EasyPodcastsPage({ searchParams }: { searchParams:
             </Link>
           ))}
         </div>
-      ) : null}
+      ) : (
+        <div className="easy-card easy-empty-big">
+          <Icon name="podcast" size={36} />
+          <p>You have no podcasts yet. Create one on the right, then record or upload episodes.</p>
+        </div>
+      )}
+      </div>
 
-      <form action={createEasyPodcastAction} className="easy-card easy-form">
+      <form action={createEasyPodcastAction} className="easy-card easy-form easy-col-side">
         <h2>{podcasts.length === 0 ? "Start your first podcast" : "Start a new podcast"}</h2>
         {error ? <p className="easy-error" role="alert">{error}</p> : null}
         <label className="easy-field">
@@ -51,6 +59,7 @@ export default async function EasyPodcastsPage({ searchParams }: { searchParams:
           <Icon name="plus" size={18} /> Create podcast
         </SubmitButton>
       </form>
+      </div>
     </div>
   );
 }

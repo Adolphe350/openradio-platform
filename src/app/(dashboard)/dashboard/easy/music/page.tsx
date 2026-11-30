@@ -45,9 +45,8 @@ export default async function EasyMusicPage({ searchParams }: { searchParams: Pr
         Every song you add here plays on <strong>{station.name}</strong> automatically, in random order, all day and night.
       </p>
 
-      <SongUploader stationId={station.id} />
-
-      <section className="easy-card">
+      <div className="easy-cols easy-cols-side-right">
+      <section className="easy-card easy-col-main">
         <div className="easy-list-head">
           <h2>
             Your songs <span className="easy-count">{total}</span>
@@ -61,7 +60,7 @@ export default async function EasyMusicPage({ searchParams }: { searchParams: Pr
         </div>
 
         {tracks.length === 0 ? (
-          <p className="easy-empty">{search ? "No song matches that." : "No songs yet. Add some above and they will appear here."}</p>
+          <p className="easy-empty">{search ? "No song matches that." : "No songs yet. Add some with the upload box and they will appear here."}</p>
         ) : (
           <ul className="easy-songs">
             {tracks.map((t) => (
@@ -89,6 +88,14 @@ export default async function EasyMusicPage({ searchParams }: { searchParams: Pr
           </p>
         ) : null}
       </section>
+      <aside className="easy-col-side">
+        <SongUploader stationId={station.id} />
+        <p className="easy-hint">
+          MP3, M4A, WAV, FLAC, OGG or AAC, up to 50 MB each. You can drop many songs at once. New songs join the
+          non-stop music within a minute.
+        </p>
+      </aside>
+      </div>
     </div>
   );
 }

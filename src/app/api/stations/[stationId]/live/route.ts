@@ -4,6 +4,7 @@ import { getApiUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { isLive, startLive, stopLive } from "@/lib/live-input";
 import { writeNowPlaying } from "@/lib/restream-files";
+import { recordingState, startRecording, stopRecording } from "@/lib/live-recorder";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -23,7 +24,7 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const { stationId } = await params;
   const owned = await ownedStation(stationId);
   if (owned.error) return owned.error;
-  return NextResponse.json({ live: isLive(stationId) });
+  return NextResponse.json({ live: isLive(stationId), recording: recordingState(stationId) });
 }
 
 /** { action: "start", mimeType } opens the live line; { action: "stop" } ends the show. */
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const owned = await ownedStation(stationId);
   if (owned.error) return owned.error;
 
-  const body = (await req.json().catch(() => ({}))) as { action?: string; mimeType?: string; title?: string; record?: boolean };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; mimeType?: string; title?: string; on?: boolean };
   if (body.action === "stop") {
     stopLive(stationId);
     await writeNowPlaying(stationId, "Live radio");
@@ -44,6 +45,16 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     await writeNowPlaying(stationId, title ? `LIVE · ${title}` : "LIVE NOW");
     return NextResponse.json({ ok: true });
   }
+  if (body.action === "record") {
+    // Record button: only while this presenter is live
+    if (body.on) {
+      if (!isLive(stationId)) return NextResponse.json({ error: "Go live first, then press Record." }, { status: 409 });
+      const rec = await startRecording(stationId);
+      return NextResponse.json({ recording: rec });
+    }
+    stopRecording(stationId);
+    return NextResponse.json({ recording: null });
+  }
   if (body.action !== "start") {
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   }
@@ -54,7 +65,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   }
 
   try {
-    await startLive(stationId, owned.user.id, mimeType, { record: body.record !== false });
+    await startLive(stationId, owned.user.id, mimeType);
     await writeNowPlaying(stationId, "LIVE NOW");
     return NextResponse.json({ live: true });
   } catch (err) {
