@@ -38,7 +38,7 @@ export default async function EasyLivePage({
     db.stationAd.findMany({
       where: { stationId: station.id },
       orderBy: { createdAt: "desc" },
-      select: { id: true, title: true, durationSec: true },
+      select: { id: true, title: true, durationSec: true, kind: true, times: true, perDay: true },
     }),
     db.recording.findMany({
       where: { stationId: station.id, filePath: { not: null } },
@@ -71,7 +71,7 @@ export default async function EasyLivePage({
         stationId={station.id}
         stationName={station.name}
         tracks={playable}
-        initialAds={ads}
+        initialAds={ads.map((a) => ({ ...a, kind: a.kind === "jingle" ? ("jingle" as const) : ("ad" as const) }))}
         listenUrl={`/stream${station.mountPath.startsWith("/") ? station.mountPath : `/${station.mountPath}`}`}
       />
 

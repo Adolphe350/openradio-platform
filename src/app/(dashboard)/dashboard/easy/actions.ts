@@ -265,9 +265,11 @@ export async function saveAutoAdsAction(fd: FormData) {
   const user = await requireUser();
   const stationId = val(fd, "stationId");
   await owned(stationId, user.id);
-  const n = Number(val(fd, "adsEvery"));
-  const adsEvery = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
-  await db.station.update({ where: { id: stationId }, data: { adsEvery } });
+  const clamp = (k: string) => {
+    const n = Number(val(fd, k));
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+  };
+  await db.station.update({ where: { id: stationId }, data: { adsEvery: clamp("adsEvery"), jinglesEvery: clamp("jinglesEvery") } });
   await generateStationConfig(stationId).catch(() => {});
   redirect(`/dashboard/easy/ads?s=${stationId}&saved=1`);
 }

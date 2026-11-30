@@ -67,6 +67,8 @@ model Station {
   restreamEnabled   Boolean       @default(false)
   /// Non-stop music plays one ad after every N songs (0 = off)
   adsEvery          Int           @default(0)
+  /// Non-stop music plays one jingle after every N songs (0 = off)
+  jinglesEvery      Int           @default(0)
   restreamUrl       String?
   restreamKey       String?
   sourceUsername    String        @default("source")
@@ -411,6 +413,14 @@ model StationAd {
   mimeType    String
   sizeBytes   Int
   durationSec Int?
+  /// "ad" (music fades out, then back) or "jingle" (sound pad: plays over the music)
+  kind        String   @default("ad")
+  /// schedule: set times "08:00,12:30" (station time zone)
+  times       String   @default("")
+  /// schedule: N times a day, spread 06:00–22:00
+  perDay      Int      @default(0)
+  /// last schedule slot served, "2026-11-30 08:00"
+  lastSlotKey String?
   createdAt   DateTime @default(now())
 
   station Station @relation(fields: [stationId], references: [id], onDelete: Cascade)

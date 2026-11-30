@@ -178,9 +178,12 @@ export async function generateStationConfig(stationId: string): Promise<void> {
   };
 
   // Auto ads: only when switched on AND there are ads to play
-  const ads = await db.stationAd.findMany({ where: { stationId }, select: { filePath: true } });
-  const adLines = ads.map((a) => toLiquidsoapPath(a.filePath)).filter(Boolean);
+  const ads = await db.stationAd.findMany({ where: { stationId }, select: { filePath: true, kind: true, times: true, perDay: true } });
+  const adLines = ads.filter((a) => a.kind !== "jingle").map((a) => toLiquidsoapPath(a.filePath)).filter(Boolean);
+  const jingleLines = ads.filter((a) => a.kind === "jingle").map((a) => toLiquidsoapPath(a.filePath)).filter(Boolean);
   if (station.adsEvery > 0 && adLines.length > 0) cfg.adsEvery = station.adsEvery;
+  if (station.jinglesEvery > 0 && jingleLines.length > 0) cfg.jinglesEvery = station.jinglesEvery;
+  cfg.timedAds = ads.some((a) => a.kind !== "jingle" && (a.perDay > 0 || a.times !== ""));
 
   const script = generateLiqScript(cfg);
 
@@ -225,6 +228,7 @@ export async function generateStationConfig(stationId: string): Promise<void> {
   );
 
   await writeFile(path.join(stationDir, "ads.m3u"), adLines.join("\n") + "\n", "utf8");
+  await writeFile(path.join(stationDir, "jingles.m3u"), jingleLines.join("\n") + "\n", "utf8");
 
   await writeRestreamConfig(station);
 }

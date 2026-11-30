@@ -41,6 +41,7 @@ const HEAR: { v: HearMode; label: string; help: string }[] = [
   { v: "listener", label: "Like a listener", help: "You hear your real radio, exactly what listeners hear (about 10 seconds late). Use headphones, or your microphone picks it up." },
   { v: "mute", label: "Nothing", help: "Your speakers are silent. Listeners still hear everything as normal." },
 ];
+const FX_LEVEL = 0.45; // music level while a jingle / sound effect plays on top
 const TALK_LEVEL = 0.2; // music level while the mic is on (when "lower music" is ticked)
 const FADES = [
   { v: 0, label: "Cut" },
@@ -97,6 +98,7 @@ export function LiveStudio({
   const [slowNet, setSlowNet] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [adPlaying, setAdPlaying] = useState<string | null>(null);
+  const [fxPlaying, setFxPlaying] = useState<string | null>(null);
   const [extLabel, setExtLabel] = useState<string | null>(null);
   const [extHelp, setExtHelp] = useState(false);
   // What YOU hear on your computer. Never changes what goes on air.
@@ -118,6 +120,8 @@ export function LiveStudio({
   const activeRef = useRef(0);
   const adElRef = useRef<HTMLAudioElement | null>(null);
   const adSeqRef = useRef(0);
+  const fxElRef = useRef<HTMLAudioElement | null>(null);
+  const fxSeqRef = useRef(0);
   const adResumeRef = useRef(false);
   const previewRef = useRef<HTMLAudioElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -131,11 +135,11 @@ export function LiveStudio({
   const startedAtRef = useRef(0);
   const failRef = useRef(0);
   const tracksRef = useRef(tracks);
-  const state = useRef({ micOn: false, musicVol: 0.85, duck: true, auto: true, shuffle: false, fade: 5, ad: false });
+  const state = useRef({ micOn: false, musicVol: 0.85, duck: true, auto: true, shuffle: false, fade: 5, ad: false, fx: false });
 
   phaseRef.current = phase;
   tracksRef.current = tracks;
-  Object.assign(state.current, { micOn, musicVol, duck, auto, shuffle, fade, ad: adPlaying !== null });
+  Object.assign(state.current, { micOn, musicVol, duck, auto, shuffle, fade, ad: adPlaying !== null, fx: fxPlaying !== null });
 
   const shown = useMemo(() => {
     const f = filter.trim().toLowerCase();
@@ -158,14 +162,14 @@ export function LiveStudio({
     }
     const bus = musicBusRef.current?.gain;
     if (bus) {
-      const target = s.ad ? 0 : s.musicVol * (s.duck && s.micOn ? TALK_LEVEL : 1);
+      const target = s.ad ? 0 : s.musicVol * Math.min(s.duck && s.micOn ? TALK_LEVEL : 1, s.fx ? FX_LEVEL : 1);
       bus.cancelScheduledValues(now);
       bus.setValueAtTime(bus.value, now);
       bus.linearRampToValueAtTime(target, now + (s.ad ? 0.6 : 0.35));
     }
     const ext = extBusRef.current?.gain;
     if (ext) {
-      const target = s.ad ? 0 : s.musicVol * (s.duck && s.micOn ? TALK_LEVEL : 1);
+      const target = s.ad ? 0 : s.musicVol * Math.min(s.duck && s.micOn ? TALK_LEVEL : 1, s.fx ? FX_LEVEL : 1);
       ext.cancelScheduledValues(now);
       ext.setValueAtTime(ext.value, now);
       ext.linearRampToValueAtTime(target, now + (s.ad ? 0.6 : 0.35));
@@ -174,7 +178,7 @@ export function LiveStudio({
 
   useEffect(() => {
     applyLevels();
-  }, [micOn, musicVol, duck, adPlaying, applyLevels]);
+  }, [micOn, musicVol, duck, adPlaying, fxPlaying, applyLevels]);
 
   useEffect(() => {
     voiceRef.current?.setFilter(noiseFilter);
@@ -286,6 +290,8 @@ export function LiveStudio({
       d.el.pause();
     }
     adElRef.current?.pause();
+    fxElRef.current?.pause();
+    fxElRef.current = null;
     ctxRef.current?.close().catch(() => {});
     recorderRef.current = null;
     micStreamRef.current = null;
@@ -503,6 +509,44 @@ export function LiveStudio({
     }
   }
 
+  // ── sound pad: jingles / effects play instantly on top of the music ──────
+  async function playFx(ad: StudioAd) {
+    const url = `/api/stations/${stationId}/ads/${ad.id}`;
+    setError("");
+    if (phaseRef.current !== "live") {
+      previewRef.current?.pause();
+      const a = new Audio(url);
+      previewRef.current = a;
+      a.onended = () => setFxPlaying(null);
+      a.play().then(() => setFxPlaying(ad.id)).catch(() => setError("This sound could not be played."));
+      return;
+    }
+    const el = fxElRef.current;
+    if (!el) return;
+    const seq = ++fxSeqRef.current;
+    el.src = url;
+    el.onended = () => {
+      if (fxSeqRef.current === seq) stopFx();
+    };
+    setFxPlaying(ad.id);
+    try {
+      await ctxRef.current?.resume();
+      await el.play();
+    } catch {
+      if (fxSeqRef.current === seq) {
+        setError("This sound could not be played.");
+        stopFx();
+      }
+    }
+  }
+
+  function stopFx() {
+    fxSeqRef.current++;
+    fxElRef.current?.pause();
+    if (phaseRef.current !== "live") previewRef.current?.pause();
+    setFxPlaying(null);
+  }
+
   function stopAd(resumeMusic: boolean) {
     adSeqRef.current++;
     adElRef.current?.pause();
@@ -632,6 +676,15 @@ export function LiveStudio({
       voiceMonRef.current = voiceMon;
       adElRef.current = adEl;
 
+      // Sound pad (jingles / effects): on top of the music, which dips a little
+      const fxEl = new Audio();
+      fxEl.preload = "auto";
+      const fxGain = ctx.createGain();
+      ctx.createMediaElementSource(fxEl).connect(fxGain);
+      fxGain.connect(mix);
+      fxGain.connect(monitorRef.current!);
+      fxElRef.current = fxEl;
+
       // Mic level meter (a timer keeps working in a background tab)
       const buf = new Uint8Array(voice.analyser.fftSize);
       meterTimerRef.current = setInterval(() => {
@@ -666,7 +719,11 @@ export function LiveStudio({
       setElapsed(0);
       setSlowNet(false);
       rec.start(500);
-      setMicOn(micMode === "toggle");
+      // The show starts with music playing and the mic OFF: click the mic when
+      // you want to talk.
+      setMicOn(false);
+      const list = tracksRef.current;
+      if (list.length > 0) void playSong(list[Math.floor(Math.random() * list.length)]);
     } catch (err) {
       cleanup();
       setPhase("idle");
@@ -809,7 +866,10 @@ export function LiveStudio({
       : { onClick: () => setMicOn((v) => !v) };
 
   const adsPanel = (
-    <AdsPanel stationId={stationId} initialAds={initialAds} live={live} playing={adPlaying} onPlay={playAd} onStop={() => stopAd(true)} />
+    <>
+      <AdsPanel stationId={stationId} kind="jingle" initialAds={initialAds} live={live} playing={fxPlaying} onPlay={playFx} onStop={stopFx} />
+      <AdsPanel stationId={stationId} kind="ad" initialAds={initialAds} live={live} playing={adPlaying} onPlay={playAd} onStop={() => stopAd(true)} />
+    </>
   );
 
   if (!live) {
@@ -826,6 +886,7 @@ export function LiveStudio({
             <div>
               <h3 className="easy-sub">2. Good to know</h3>
               <ul className="easy-bullets">
+                <li>When you press <strong>Go live</strong>, music starts playing straight away and your mic is <strong>off</strong> (green). Click the mic when you want to talk: it turns <strong>red</strong> while you are on air.</li>
                 <li>Use headphones if you can, so music does not echo into your microphone.</li>
                 <li>
                   While you are live, your radio plays <strong>only you and the songs and ads you pick here</strong>. When you end the
@@ -891,15 +952,15 @@ export function LiveStudio({
         <button type="button" className={`easy-btn easy-btn-xl easy-mic-btn ${micOn ? "is-on" : ""}`} aria-pressed={micOn} {...holdProps}>
           <Icon name={micOn ? "mic" : "mute"} size={30} />
           <span className="easy-mic-label">
-            {micMode === "hold" ? (micOn ? "Talking…" : "Hold to talk") : micOn ? "Mic is ON" : "Mic is OFF"}
+            {micMode === "hold" ? (micOn ? "ON AIR – talking" : "Hold to talk") : micOn ? "ON AIR – mic is live" : "Mic off – click to talk"}
             <small>
               {micMode === "hold"
                 ? micOn
                   ? "let go to stop"
                   : "or hold the Space bar"
                 : micOn
-                  ? "listeners hear you · click to turn off"
-                  : "listeners hear only music · click to talk"}
+                  ? "listeners hear you · click to turn the mic off"
+                  : "listeners hear the music · click when you want to talk"}
             </small>
           </span>
         </button>

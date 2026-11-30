@@ -28,7 +28,7 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   const ads = await db.stationAd.findMany({
     where: { stationId },
     orderBy: { createdAt: "desc" },
-    select: { id: true, title: true, durationSec: true },
+    select: { id: true, title: true, durationSec: true, kind: true },
   });
   return NextResponse.json({ ads });
 }
@@ -54,6 +54,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
 
   const rawTitle = String(form?.get("title") ?? "").trim() || file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ");
   const duration = Number(form?.get("durationSec"));
+  const kind = form?.get("kind") === "jingle" ? "jingle" : "ad";
   const ad = await db.stationAd.create({
     data: {
       stationId,
@@ -61,9 +62,10 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       filePath,
       mimeType,
       sizeBytes: file.size,
+      kind,
       durationSec: Number.isFinite(duration) && duration > 0 ? Math.round(duration) : null,
     },
-    select: { id: true, title: true, durationSec: true },
+    select: { id: true, title: true, durationSec: true, kind: true, times: true, perDay: true },
   });
   await generateStationConfig(stationId).catch(() => {});
   return NextResponse.json({ ad });

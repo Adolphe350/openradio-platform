@@ -43,6 +43,10 @@ export type LiqConfig = {
   harborPort: number;
   /** play one ad (ads.m3u) after every N AutoDJ songs; 0 = off */
   adsEvery?: number;
+  /** play one jingle (jingles.m3u) after every N AutoDJ songs; 0 = off */
+  jinglesEvery?: number;
+  /** some ads have a time schedule: poll /api/internal/due-ad */
+  timedAds?: boolean;
   sourcePassword: string;
   icecastOutputPassword: string;
   icecastHost: string;
@@ -242,6 +246,20 @@ export function generateLiqScript(cfg: LiqConfig): string {
   lines.push(`  "${configDir}/all_tracks.m3u")`);
   lines.push(``);
 
+  // ── Auto jingles: station sound after every N songs ───────────────────────
+  const jinglesEvery = Math.max(0, Math.min(100, Math.round(cfg.jinglesEvery ?? 0)));
+  if (jinglesEvery > 0) {
+    lines.push(`# Auto jingles — one station sound after every ${jinglesEvery} songs (Ads page)`);
+    lines.push(`jingles = playlist(`);
+    lines.push(`  id="jingles_${cfg.stationId}",`);
+    lines.push(`  mode="randomize",`);
+    lines.push(`  reload_mode="watch",`);
+    lines.push(`  reload=30,`);
+    lines.push(`  "${configDir}/jingles.m3u")`);
+    lines.push(`autodj = rotate(id="jinglebreak_${cfg.stationId}", weights=[1, ${jinglesEvery}], [jingles, autodj])`);
+    lines.push(``);
+  }
+
   // ── Auto ads: one ad after every N songs ──────────────────────────────────
   const adsEvery = Math.max(0, Math.min(100, Math.round(cfg.adsEvery ?? 0)));
   if (adsEvery > 0) {
@@ -253,6 +271,23 @@ export function generateLiqScript(cfg: LiqConfig): string {
     lines.push(`  reload=30,`);
     lines.push(`  "${configDir}/ads.m3u")`);
     lines.push(`autodj = rotate(id="adbreak_${cfg.stationId}", weights=[1, ${adsEvery}], [ads, autodj])`);
+    lines.push(``);
+  }
+
+  // ── Scheduled ads: at set times / N times a day (Ads page) ─────────────────
+  if (cfg.timedAds) {
+    const dueUrl = `${cfg.appBaseUrl}/api/internal/due-ad/${cfg.stationId}?secret=${cfg.pollSecret}`;
+    lines.push(`# Scheduled ads — the app says when an ad is due; it plays at the next song break`);
+    lines.push(`def get_due_ad() =`);
+    lines.push(`  result = process.read.lines("curl --silent --fail --max-time 5 '${liqEscape(dueUrl)}'")`);
+    lines.push(`  uri = string.trim(list.hd(default="", result))`);
+    lines.push(`  if uri == "" then [] else`);
+    lines.push(`    log("[ads] scheduled ad due: #{uri}")`);
+    lines.push(`    [request.create(uri)]`);
+    lines.push(`  end`);
+    lines.push(`end`);
+    lines.push(`timed_ads = request.dynamic.list(id="timedads_${cfg.stationId}", retry_delay=20., get_due_ad)`);
+    lines.push(`autodj = fallback(id="timedad_${cfg.stationId}", track_sensitive=true, [timed_ads, autodj])`);
     lines.push(``);
   }
 
