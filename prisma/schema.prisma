@@ -65,6 +65,8 @@ model Station {
   harborPort        Int?          @unique
   /// "Also stream to TikTok / YouTube / Facebook": RTMP server URL + stream key
   restreamEnabled   Boolean       @default(false)
+  /// Non-stop music plays one ad after every N songs (0 = off)
+  adsEvery          Int           @default(0)
   restreamUrl       String?
   restreamKey       String?
   sourceUsername    String        @default("source")

@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { SongUploader } from "@/components/easy/song-uploader";
 import { createVoiceChain, type NoiseFilter, type VoiceChain } from "@/components/easy/voice-chain";
+import { AdsPanel, type StudioAd } from "@/components/easy/ads-panel";
 
 type Track = { id: string; title: string; artist: string | null };
-export type StudioAd = { id: string; title: string; durationSec: number | null };
 
 type Phase = "idle" | "starting" | "live";
 type MicMode = "toggle" | "hold";
@@ -87,12 +87,16 @@ export function LiveStudio({
   const [slowNet, setSlowNet] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [adPlaying, setAdPlaying] = useState<string | null>(null);
+  const [extLabel, setExtLabel] = useState<string | null>(null);
+  const [extHelp, setExtHelp] = useState(false);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const voiceRef = useRef<VoiceChain | null>(null);
   const micOutRef = useRef<GainNode | null>(null);
   const musicBusRef = useRef<GainNode | null>(null);
+  const extBusRef = useRef<GainNode | null>(null);
+  const extStreamRef = useRef<MediaStream | null>(null);
   const decksRef = useRef<Deck[]>([]);
   const activeRef = useRef(0);
   const adElRef = useRef<HTMLAudioElement | null>(null);
@@ -140,6 +144,13 @@ export function LiveStudio({
       bus.cancelScheduledValues(now);
       bus.setValueAtTime(bus.value, now);
       bus.linearRampToValueAtTime(target, now + (s.ad ? 0.6 : 0.35));
+    }
+    const ext = extBusRef.current?.gain;
+    if (ext) {
+      const target = s.ad ? 0 : s.musicVol * (s.duck && s.micOn ? TALK_LEVEL : 1);
+      ext.cancelScheduledValues(now);
+      ext.setValueAtTime(ext.value, now);
+      ext.linearRampToValueAtTime(target, now + (s.ad ? 0.6 : 0.35));
     }
   }, []);
 
@@ -223,6 +234,10 @@ export function LiveStudio({
     }
     if (meterTimerRef.current) clearInterval(meterTimerRef.current);
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    extStreamRef.current?.getTracks().forEach((t) => t.stop());
+    extStreamRef.current = null;
+    extBusRef.current = null;
+    setExtLabel(null);
     for (const d of decksRef.current) {
       d.token++;
       d.el.pause();
@@ -542,6 +557,13 @@ export function LiveStudio({
       decksRef.current = decks;
       activeRef.current = 0;
 
+      // Music from another tab / app goes only into the mix (you already hear it
+      // on your computer), with the same dip while you talk.
+      const extBus = ctx.createGain();
+      extBus.gain.value = state.current.musicVol;
+      extBus.connect(mix);
+      extBusRef.current = extBus;
+
       // Ads player: straight to the mix + your speakers (not affected by the dip)
       const adEl = new Audio();
       adEl.preload = "auto";
@@ -636,6 +658,53 @@ export function LiveStudio({
     setAdPlaying(null);
     setPhase("idle");
     if (message) setError(message);
+  }
+
+  // ── Music from another tab or app (VLC, YouTube, Spotify…) ────────────────
+  async function shareOtherAudio() {
+    const ctx = ctxRef.current;
+    const bus = extBusRef.current;
+    if (!ctx || !bus) return;
+    setError("");
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setError("This browser cannot share audio from other tabs or apps. Please use Chrome or Edge on a computer.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true, // browsers only offer audio sharing together with a screen/tab
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          // don't capture this studio's own sound (would double the songs)
+          ...({ restrictOwnAudio: true, suppressLocalAudioPlayback: false } as Record<string, boolean>),
+        },
+        ...({ systemAudio: "include", selfBrowserSurface: "exclude", surfaceSwitching: "include" } as Record<string, string>),
+      });
+      const audio = stream.getAudioTracks();
+      stream.getVideoTracks().forEach((t) => t.stop()); // we only need the sound
+      if (audio.length === 0) {
+        setExtHelp(true);
+        setError('No sound was shared. Try again and tick "Share tab audio" (for a browser tab) or "Share system audio" (for VLC or another app).');
+        return;
+      }
+      extStreamRef.current?.getTracks().forEach((t) => t.stop());
+      extStreamRef.current = new MediaStream(audio);
+      ctx.createMediaStreamSource(extStreamRef.current).connect(bus);
+      setExtLabel(audio[0].label || "Other tab or app");
+      audio[0].onended = () => stopOtherAudio();
+      await ctx.resume();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!/denied|NotAllowed|AbortError|cancel/i.test(msg)) setError(msg);
+    }
+  }
+
+  function stopOtherAudio() {
+    extStreamRef.current?.getTracks().forEach((t) => t.stop());
+    extStreamRef.current = null;
+    setExtLabel(null);
   }
 
   // ── Record button: records what listeners hear, only when pressed ───────
@@ -815,6 +884,47 @@ export function LiveStudio({
         </div>
         {showUpload ? <SongUploader stationId={stationId} /> : null}
 
+        <div className={`easy-extbox${extLabel ? " is-on" : ""}`}>
+          {extLabel ? (
+            <>
+              <Icon name="external" size={20} />
+              <span className="easy-song-text">
+                <strong>Playing from: {extLabel}</strong>
+                <span>Control the music in that app or tab. It dips when you talk.</span>
+              </span>
+              <button type="button" className="easy-btn" onClick={stopOtherAudio}>
+                <Icon name="x" size={16} /> Stop sharing
+              </button>
+            </>
+          ) : (
+            <>
+              <Icon name="external" size={20} />
+              <span className="easy-song-text">
+                <strong>Music from VLC, YouTube or another app</strong>
+                <span>Play it there and control it there; your listeners hear it here.</span>
+              </span>
+              <button type="button" className="easy-btn" onClick={shareOtherAudio}>
+                Use another tab or app
+              </button>
+              <button type="button" className="easy-icon-btn" onClick={() => setExtHelp((v) => !v)} aria-label="How does this work?" aria-expanded={extHelp}>
+                ?
+              </button>
+            </>
+          )}
+        </div>
+        {extHelp && !extLabel ? (
+          <ol className="easy-steps easy-ext-steps">
+            <li>Press <strong>Use another tab or app</strong>. Your browser asks what to share.</li>
+            <li>
+              <strong>YouTube or another website:</strong> choose the <strong>Tab</strong>, pick it, and keep <strong>Share tab audio</strong> switched on.
+            </li>
+            <li>
+              <strong>VLC, Spotify or any program:</strong> choose <strong>Entire screen</strong> and switch on <strong>Share system audio</strong> (Windows / ChromeOS, Chrome or Edge).
+            </li>
+            <li>Only the sound goes on air; your screen is not shown to anyone. Wear headphones so the music does not go into your microphone.</li>
+          </ol>
+        ) : null}
+
         <div className={`easy-nowbox${song ? " is-on" : ""}`}>
           {song ? (
             <>
@@ -917,132 +1027,5 @@ function MicModePicker({ value, onChange }: { value: MicMode; onChange: (m: MicM
         <span>Mic is on only while you hold the button</span>
       </button>
     </div>
-  );
-}
-
-// ── Ads side panel ───────────────────────────────────────────────────────────
-function audioDuration(file: File): Promise<number | null> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const a = new Audio();
-    let settled = false;
-    const done = (v: number | null) => {
-      if (settled) return;
-      settled = true;
-      URL.revokeObjectURL(url);
-      resolve(v);
-    };
-    a.preload = "metadata";
-    a.onloadedmetadata = () => done(Number.isFinite(a.duration) ? a.duration : null);
-    a.onerror = () => done(null);
-    setTimeout(() => done(null), 5000);
-    a.src = url;
-  });
-}
-
-function AdsPanel({
-  stationId,
-  initialAds,
-  live,
-  playing,
-  onPlay,
-  onStop,
-}: {
-  stationId: string;
-  initialAds: StudioAd[];
-  live: boolean;
-  playing: string | null;
-  onPlay: (ad: StudioAd) => void;
-  onStop: () => void;
-}) {
-  const [ads, setAds] = useState(initialAds);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const [confirmId, setConfirmId] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-
-  async function upload(files: FileList) {
-    setErr("");
-    setBusy(true);
-    for (const file of Array.from(files)) {
-      try {
-        const fd = new FormData();
-        fd.append("file", file);
-        fd.append("title", file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim());
-        const dur = await audioDuration(file);
-        if (dur) fd.append("durationSec", String(Math.round(dur)));
-        const res = await fetch(`/api/stations/${stationId}/ads`, { method: "POST", body: fd });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Upload failed");
-        setAds((prev) => [data.ad as StudioAd, ...prev]);
-      } catch (e) {
-        setErr(`${file.name}: ${e instanceof Error ? e.message : "Upload failed"}`);
-      }
-    }
-    setBusy(false);
-  }
-
-  async function remove(id: string) {
-    if (playing === id) onStop();
-    setConfirmId(null);
-    const res = await fetch(`/api/stations/${stationId}/ads/${id}`, { method: "DELETE" }).catch(() => null);
-    if (res?.ok) setAds((prev) => prev.filter((a) => a.id !== id));
-    else setErr("Could not delete that ad. Try again.");
-  }
-
-  return (
-    <aside className="easy-card easy-ads" aria-labelledby="ads-title">
-      <div className="easy-ads-head">
-        <h3 id="ads-title">Ads &amp; jingles</h3>
-        <button type="button" className="easy-btn" onClick={() => input.current?.click()} disabled={busy}>
-          <Icon name="upload" size={16} /> {busy ? "Uploading…" : "Upload"}
-        </button>
-      </div>
-      <p className="easy-hint">
-        {live
-          ? "Click an ad to play it on air. The music fades out and comes back when the ad ends."
-          : "Upload your ads once; they stay here until you delete them. Click one to listen (only you hear it until you go live)."}
-      </p>
-      {err ? <p className="easy-error" role="alert">{err}</p> : null}
-      {ads.length === 0 ? (
-        <p className="easy-empty">No ads yet.</p>
-      ) : (
-        <ul className="easy-ad-list">
-          {ads.map((ad) => (
-            <li key={ad.id} className={playing === ad.id ? "is-playing" : undefined}>
-              <button type="button" className="easy-ad-play" onClick={() => (playing === ad.id ? onStop() : onPlay(ad))}>
-                <Icon name={playing === ad.id ? "pause" : "play"} size={18} />
-                <span>
-                  <strong>{ad.title}</strong>
-                  <span>{playing === ad.id ? (live ? "On air now · click to stop" : "Playing · click to stop") : ad.durationSec ? fmt(ad.durationSec) : "Ad"}</span>
-                </span>
-              </button>
-              {confirmId === ad.id ? (
-                <span className="easy-confirm">
-                  <button type="button" className="easy-btn easy-btn-danger" onClick={() => void remove(ad.id)}>Delete</button>
-                  <button type="button" className="easy-btn" onClick={() => setConfirmId(null)}>Keep</button>
-                </span>
-              ) : (
-                <button type="button" className="easy-icon-btn" onClick={() => setConfirmId(ad.id)} aria-label={`Delete ${ad.title}`}>
-                  <Icon name="x" size={14} />
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      <input
-        ref={input}
-        type="file"
-        accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac"
-        multiple
-        hidden
-        onChange={(e) => {
-          const f = e.target.files;
-          if (f?.length) void upload(f);
-          e.target.value = "";
-        }}
-      />
-    </aside>
   );
 }

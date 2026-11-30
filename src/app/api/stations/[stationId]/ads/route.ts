@@ -4,6 +4,7 @@ import path from "path";
 
 import { getApiUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
+import { generateStationConfig } from "@/lib/generate-station-config";
 import { env } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
@@ -64,5 +65,6 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     },
     select: { id: true, title: true, durationSec: true },
   });
+  await generateStationConfig(stationId).catch(() => {});
   return NextResponse.json({ ad });
 }

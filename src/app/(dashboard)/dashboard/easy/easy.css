@@ -448,3 +448,32 @@
   .easy-console.is-live > .easy-col-side { grid-column: 3; grid-row: auto; }
 }
 .easy-console .easy-ads .easy-ad-list { max-height: min(60vh, 640px); }
+
+/* ── v4: use big screens, ads page, outside music ─────── */
+@media (min-width: 1100px) {
+  .easy-page { max-width: min(1600px, 100%); }
+  .easy-page.easy-page-wide { max-width: min(2100px, 100%); }
+}
+@media (min-width: 1700px) {
+  /* very wide screens: slightly larger text so nothing feels tiny */
+  .easy-shell { font-size: 1.06rem; }
+  .easy-console.is-setup { grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); }
+  .easy-console.is-live { grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(320px, 400px); }
+}
+.easy-console.is-setup > .easy-col-side { align-self: stretch; }
+.easy-console.is-setup > .easy-col-side > .easy-ads { height: 100%; }
+
+.easy-ads.is-big .easy-ad-list { max-height: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.easy-radio-list { border: 0; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.easy-radio { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.65rem 0.8rem; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-inset); cursor: pointer; }
+.easy-radio:has(input:checked) { border-color: var(--brand); background: var(--brand-dim); }
+.easy-radio input { margin-top: 0.25rem; width: 18px; height: 18px; accent-color: var(--brand-fill); }
+.easy-radio span { display: grid; }
+.easy-radio small { color: var(--text-muted); font-size: 0.82rem; }
+
+.easy-extbox { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.7rem 0.9rem; border-radius: 12px; border: 1px dashed var(--border-light); background: var(--bg-inset); }
+.easy-extbox > svg { color: var(--brand); flex-shrink: 0; }
+.easy-extbox .easy-song-text { min-width: 14rem; }
+.easy-extbox.is-on { border-style: solid; border-color: var(--vu); background: rgba(34, 197, 94, 0.1); }
+.easy-extbox.is-on > svg { color: var(--vu-text); }
+.easy-ext-steps { font-size: 0.92rem; }

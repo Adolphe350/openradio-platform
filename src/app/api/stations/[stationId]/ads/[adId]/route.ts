@@ -3,6 +3,7 @@ import { rm } from "fs/promises";
 
 import { getApiUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
+import { generateStationConfig } from "@/lib/generate-station-config";
 import { serveFile } from "@/lib/serve-file";
 
 export const dynamic = "force-dynamic";
@@ -30,5 +31,6 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   if (!ad) return NextResponse.json({ error: "Not found" }, { status: 404 });
   await db.stationAd.delete({ where: { id: ad.id } });
   await rm(ad.filePath, { force: true });
+  await generateStationConfig(stationId).catch(() => {});
   return NextResponse.json({ ok: true });
 }

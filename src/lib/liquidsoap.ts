@@ -41,6 +41,8 @@ export type LiqConfig = {
   stationName: string;
   mountPath: string;
   harborPort: number;
+  /** play one ad (ads.m3u) after every N AutoDJ songs; 0 = off */
+  adsEvery?: number;
   sourcePassword: string;
   icecastOutputPassword: string;
   icecastHost: string;
@@ -239,6 +241,20 @@ export function generateLiqScript(cfg: LiqConfig): string {
   lines.push(`  reload=30,`);
   lines.push(`  "${configDir}/all_tracks.m3u")`);
   lines.push(``);
+
+  // ── Auto ads: one ad after every N songs ──────────────────────────────────
+  const adsEvery = Math.max(0, Math.min(100, Math.round(cfg.adsEvery ?? 0)));
+  if (adsEvery > 0) {
+    lines.push(`# Auto ads — one ad after every ${adsEvery} songs (Ads page)`);
+    lines.push(`ads = playlist(`);
+    lines.push(`  id="ads_${cfg.stationId}",`);
+    lines.push(`  mode="randomize",`);
+    lines.push(`  reload_mode="watch",`);
+    lines.push(`  reload=30,`);
+    lines.push(`  "${configDir}/ads.m3u")`);
+    lines.push(`autodj = rotate(id="adbreak_${cfg.stationId}", weights=[1, ${adsEvery}], [ads, autodj])`);
+    lines.push(``);
+  }
 
   // ── Per-schedule-block dynamic sources ────────────────────────────────────
   // Only emit sources for blocks that need their own API call

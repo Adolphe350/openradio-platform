@@ -259,3 +259,15 @@ export async function recordingToPodcastAction(fd: FormData) {
   revalidatePath(`/dashboard/easy/podcasts/${podcast.id}`);
   redirect(`/dashboard/easy/live?s=${stationId}&rec_done=podcast#recordings`);
 }
+
+/** Ads page: "play an ad after every N songs" in the non-stop music. */
+export async function saveAutoAdsAction(fd: FormData) {
+  const user = await requireUser();
+  const stationId = val(fd, "stationId");
+  await owned(stationId, user.id);
+  const n = Number(val(fd, "adsEvery"));
+  const adsEvery = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+  await db.station.update({ where: { id: stationId }, data: { adsEvery } });
+  await generateStationConfig(stationId).catch(() => {});
+  redirect(`/dashboard/easy/ads?s=${stationId}&saved=1`);
+}

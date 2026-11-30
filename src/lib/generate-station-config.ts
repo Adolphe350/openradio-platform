@@ -174,7 +174,13 @@ export async function generateStationConfig(stationId: string): Promise<void> {
     schedules,
     timezone: normalizeStationTimeZone(station.timezone),
     bitrate: 128,
+    adsEvery: 0,
   };
+
+  // Auto ads: only when switched on AND there are ads to play
+  const ads = await db.stationAd.findMany({ where: { stationId }, select: { filePath: true } });
+  const adLines = ads.map((a) => toLiquidsoapPath(a.filePath)).filter(Boolean);
+  if (station.adsEvery > 0 && adLines.length > 0) cfg.adsEvery = station.adsEvery;
 
   const script = generateLiqScript(cfg);
 
@@ -217,6 +223,8 @@ export async function generateStationConfig(stationId: string): Promise<void> {
     allTrackLines.join("\n") + "\n",
     "utf8"
   );
+
+  await writeFile(path.join(stationDir, "ads.m3u"), adLines.join("\n") + "\n", "utf8");
 
   await writeRestreamConfig(station);
 }

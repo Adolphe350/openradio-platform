@@ -60,7 +60,7 @@ export function RecordedShows({
       <h2 id="rec-title">Recorded shows</h2>
       <p className="easy-hint">Every show you record is kept here until you delete it. Play it again on your radio, put it on your podcast, or download it.</p>
       {shows.length === 0 ? (
-        <p className="easy-empty">No recorded shows yet. Tick &quot;Record my show&quot; before you go live.</p>
+        <p className="easy-empty">No recorded shows yet. Press &quot;Record&quot; during a live show to keep it here.</p>
       ) : (
         <ul className="easy-recs">
           {shows.map((r) => {
