@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 
 import { Icon } from "@/components/icons";
 import { LiveStudio } from "@/components/easy/live-studio";
+import { WallpaperPicker } from "@/components/easy/wallpaper-picker";
+import { findWallpaper } from "@/lib/restream-files";
 import { SubmitButton } from "@/components/easy/easy-bits";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -33,6 +35,7 @@ export default async function EasyLivePage({
     }),
   ]);
   const hasKey = Boolean(rs?.restreamKey);
+  const hasWallpaper = Boolean(await findWallpaper(station.id));
 
   return (
     <div className="easy-page">
@@ -46,13 +49,20 @@ export default async function EasyLivePage({
           <Icon name="signal" size={24} />
           <div>
             <h2>Also stream to TikTok</h2>
-            <p>Your radio also appears on TikTok LIVE as a video with a moving sound wave. It works for YouTube and Facebook Live too.</p>
+            <p>Your radio also appears on TikTok LIVE as a video: your wallpaper, your radio&apos;s name, a moving sound wave and the song that is playing. It works for YouTube and Facebook Live too.</p>
           </div>
           {rs?.restreamEnabled && hasKey ? <span className="easy-pill is-on">On</span> : <span className="easy-pill">Off</span>}
         </div>
 
         {rs_saved ? <p className="easy-success" role="status"><Icon name="check" size={18} /> Saved. It starts within a few seconds while your radio is on air.</p> : null}
         {rs_error ? <p className="easy-error" role="alert">{rs_error}</p> : null}
+
+        <p className="easy-hint">
+          <strong>What plays on TikTok?</strong> Exactly what your radio plays: your non-stop songs from the{" "}
+          <a href={`/dashboard/easy/music?s=${station.id}`}>Music</a> page, and your voice and chosen songs while you are live here.
+        </p>
+
+        <WallpaperPicker stationId={station.id} stationName={station.name} hasWallpaper={hasWallpaper} />
 
         <details className="easy-help">
           <summary>How do I get my TikTok key?</summary>

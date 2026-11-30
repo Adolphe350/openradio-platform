@@ -8,11 +8,12 @@
  * handled by /api/internal/sched-track/[stationId]/[blockId] per block.
  */
 
-import { writeFile, mkdir, rm } from "fs/promises";
+import { access, writeFile, mkdir, rm } from "fs/promises";
 import path from "path";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { generateLiqScript, type LiqConfig } from "@/lib/liquidsoap";
+import { findWallpaper, overlayPaths, writeNowPlaying, writeOverlayName } from "@/lib/restream-files";
 import { normalizeStationTimeZone } from "@/lib/timezones";
 
 const LIQ_CONFIG_DIR = env.LIQ_CONFIG_DIR;
@@ -66,6 +67,7 @@ export function buildRestreamTarget(url: string | null | undefined, key: string 
 
 async function writeRestreamConfig(station: {
   id: string;
+  name: string;
   mountPath: string;
   restreamEnabled: boolean;
   restreamUrl: string | null;
@@ -79,7 +81,32 @@ async function writeRestreamConfig(station: {
   }
   const mount = station.mountPath.startsWith("/") ? station.mountPath : `/${station.mountPath}`;
   await mkdir(env.RESTREAM_DIR, { recursive: true });
-  await writeFile(file, `MOUNT=${mount}\nURL=${target}\n`, { encoding: "utf8", mode: 0o600 });
+
+  // Text on the video: station name on top, what's playing at the bottom.
+  const files = overlayPaths(station.id);
+  await writeOverlayName(station.id, station.name);
+  await access(files.now).catch(() => writeNowPlaying(station.id, "Live radio"));
+  const wall = await findWallpaper(station.id);
+  const toHls = (p: string) => p.replace(env.RESTREAM_DIR, "/restream"); // path inside the hls container
+  const lines = [
+    `MOUNT=${mount}`,
+    `URL=${target}`,
+    `NAME_FILE=${toHls(files.name)}`,
+    `NOW_FILE=${toHls(files.now)}`,
+    // a new picture changes IMAGE_VERSION, which restarts the video with it
+    ...(wall ? [`IMAGE=${toHls(wall.file)}`, `IMAGE_VERSION=${wall.version}`] : []),
+  ];
+  await writeFile(file, lines.join("\n") + "\n", { encoding: "utf8", mode: 0o600 });
+}
+
+/** Re-write just the TikTok target (after a new wallpaper, name change, …). */
+export async function refreshRestreamConfig(stationId: string): Promise<void> {
+  const station = await db.station.findUnique({
+    where: { id: stationId },
+    select: { id: true, name: true, status: true, mountPath: true, restreamEnabled: true, restreamUrl: true, restreamKey: true },
+  });
+  if (!station || station.status !== "ACTIVE") return;
+  await writeRestreamConfig(station);
 }
 
 function toLiquidsoapPath(trackPath: string | null | undefined): string {

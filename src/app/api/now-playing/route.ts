@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { isLive } from "@/lib/live-input";
 import { fetchIcecastStatus as fetchIcecastStatusLive, findIcecastSource, normalizeIcecastSources, type IcecastStatus } from "@/lib/icecast";
 
 // Cache Icecast responses for 10 s to avoid hammering it
@@ -45,5 +46,7 @@ export async function GET(req: NextRequest) {
     title: src?.title ?? src?.song ?? null,
     listeners: liveListeners,
     live: !!src,
+    // a presenter is on air right now (browser "Go live" or an encoder)
+    liveShow: station ? isLive(station.id) || /^live/i.test(String(src?.title ?? "")) : false,
   });
 }

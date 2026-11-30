@@ -5,6 +5,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { StationPlayer } from "@/components/station-player";
 import { PlayerBar } from "@/components/player-bar";
+import { LiveShowStatus } from "@/components/live-show-status";
 import { Icon } from "@/components/icons";
 import { db } from "@/lib/db";
 import { getRelatedStations } from "@/lib/explore";
@@ -97,6 +98,7 @@ export default async function PublicStationPage({ params }: { params: Promise<{ 
                 <h2 id="player-title">Listen live</h2>
                 <span className="panel-meta mono">{station.mountPath}</span>
               </div>
+              <LiveShowStatus mountPath={station.mountPath} />
               <StationPlayer
                 stationId={station.id}
                 stationName={station.name}

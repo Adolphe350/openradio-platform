@@ -79,15 +79,49 @@ conf_value() {
   sed -n "s/^$2=//p" "$1" | head -n 1
 }
 
+FONT_BOLD="/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"
+FONT_REG="/usr/share/fonts/dejavu/DejaVuSans.ttf"
+
+# Only accept app-written paths inside /restream (they end up in a filtergraph)
+safe_restream_path() {
+  printf '%s' "$1" | grep -Eq '^/restream/[A-Za-z0-9._-]+$' && [ -f "$1" ]
+}
+
+# 720x1280 portrait video: wallpaper (or dark background), station name on
+# top, moving sound wave + current song at the bottom, plus the radio audio.
 start_restream() {
-  id="$1"; mount="$2"; url="$3"
+  id="$1"; conf="$2"
+  mount="$(conf_value "$conf" MOUNT)"
+  url="$(conf_value "$conf" URL)"
+  image="$(conf_value "$conf" IMAGE)"
+  name_file="$(conf_value "$conf" NAME_FILE)"
+  now_file="$(conf_value "$conf" NOW_FILE)"
   log "Restream ${id}: ${mount} -> $(printf '%s' "$url" | sed -E 's#(rtmps?://[^/]+/).*#\1***#')"
+
+  if safe_restream_path "$image"; then
+    set -- -loop 1 -framerate 15 -i "$image"
+    bg="[1:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,format=yuv420p[bg]"
+  else
+    set --
+    bg="color=c=0x14161c:s=720x1280:r=15[bg]"
+  fi
+
+  text=""
+  if safe_restream_path "$name_file"; then
+    text="${text},drawtext=fontfile=${FONT_BOLD}:textfile=${name_file}:reload=1:fontcolor=white:fontsize=44:x=(w-text_w)/2:y=58:shadowcolor=black@0.6:shadowx=2:shadowy=2"
+  fi
+  if safe_restream_path "$now_file"; then
+    text="${text},drawtext=fontfile=${FONT_REG}:textfile=${now_file}:reload=1:fontcolor=white:fontsize=30:x=(w-text_w)/2:y=h-105"
+  fi
+
+  graph="${bg};[0:a]showwaves=s=720x190:mode=cline:rate=15:colors=white,format=yuva420p[w];[bg]drawbox=x=0:y=0:w=iw:h=170:color=black@0.45:t=fill,drawbox=x=0:y=ih-340:w=iw:h=340:color=black@0.55:t=fill[b];[b][w]overlay=0:H-330:shortest=1${text},fps=15,format=yuv420p[v]"
+
   ffmpeg -hide_banner -nostdin -loglevel error \
     -reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_delay_max 5 \
-    -i "${ICECAST_BASE}${mount}" \
-    -filter_complex "color=c=0x14161c:s=720x1280:r=15[bg];[0:a]showwaves=s=720x420:mode=cline:rate=15:colors=0xff4d4d,format=yuva420p[w];[bg][w]overlay=0:430:shortest=1,format=yuv420p[v]" \
+    -i "${ICECAST_BASE}${mount}" "$@" \
+    -filter_complex "$graph" \
     -map "[v]" -map 0:a \
-    -c:v libx264 -preset veryfast -tune zerolatency -b:v 1000k -maxrate 1000k -bufsize 2000k -g 30 -keyint_min 30 \
+    -c:v libx264 -preset veryfast -tune zerolatency -b:v 1200k -maxrate 1200k -bufsize 2400k -g 30 -keyint_min 30 \
     -c:a aac -b:a 128k -ar 44100 -ac 2 \
     -f flv "$url" &
   echo "$!" > "$RS_STATE/$id.pid"
@@ -120,13 +154,13 @@ supervise_restreams() {
       last="$(cat "$RS_STATE/$id.started" 2>/dev/null || echo 0)"
       now="$(date +%s)"
       if [ $((now - last)) -ge 30 ]; then
-        start_restream "$id" "$mount" "$url"
+        start_restream "$id" "$conf"
         echo "$now" > "$RS_STATE/$id.started"
         echo "$sum" > "$RS_STATE/$id.sum"
       fi
     elif [ "$sum" != "$(cat "$RS_STATE/$id.sum" 2>/dev/null)" ]; then
       stop_restream "$id"
-      start_restream "$id" "$mount" "$url"
+      start_restream "$id" "$conf"
       echo "$sum" > "$RS_STATE/$id.sum"
     fi
   done

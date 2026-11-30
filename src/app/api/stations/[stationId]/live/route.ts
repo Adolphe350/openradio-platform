@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getApiUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { isLive, startLive, stopLive } from "@/lib/live-input";
+import { writeNowPlaying } from "@/lib/restream-files";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,10 +32,17 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const owned = await ownedStation(stationId);
   if (owned.error) return owned.error;
 
-  const body = (await req.json().catch(() => ({}))) as { action?: string; mimeType?: string };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; mimeType?: string; title?: string };
   if (body.action === "stop") {
     stopLive(stationId);
+    await writeNowPlaying(stationId, "Live radio");
     return NextResponse.json({ live: false });
+  }
+  if (body.action === "nowplaying") {
+    // song picked in the browser studio → shown on the TikTok video
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    await writeNowPlaying(stationId, title ? `LIVE · ${title}` : "LIVE NOW");
+    return NextResponse.json({ ok: true });
   }
   if (body.action !== "start") {
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
@@ -47,6 +55,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
 
   try {
     await startLive(stationId, owned.user.id, mimeType);
+    await writeNowPlaying(stationId, "LIVE NOW");
     return NextResponse.json({ live: true });
   } catch (err) {
     return NextResponse.json(

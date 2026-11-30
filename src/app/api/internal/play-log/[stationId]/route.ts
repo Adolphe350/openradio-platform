@@ -13,6 +13,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { isLive } from "@/lib/live-input";
+import { writeNowPlaying } from "@/lib/restream-files";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +62,11 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     },
     select: { id: true },
   });
+
+  // Text on the TikTok video (the browser studio sets its own while live)
+  if (!isLive(stationId)) {
+    await writeNowPlaying(stationId, artist && artist !== "Unknown" && artist !== "Unknown Artist" ? `${title} – ${artist}` : title);
+  }
 
   const log = await db.playLog.create({
     data: {

@@ -273,3 +273,46 @@
 /* back-link from Advanced mode */
 .easy-switch-back { padding: 0.5rem 0.75rem 0; }
 .easy-switch-back .btn { width: 100%; justify-content: center; }
+
+/* ── Live v2: banner, mic modes, wallpaper preview ───── */
+.easy-live-banner {
+  display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+  margin: calc(-1 * clamp(1rem, 3vw, 1.6rem)) calc(-1 * clamp(1rem, 3vw, 1.6rem)) 0;
+  padding: 0.9rem clamp(1rem, 3vw, 1.6rem);
+  background: var(--onair); color: #fff; border-radius: 14px 14px 0 0;
+}
+.easy-live-banner .easy-clock { color: #fff; }
+.easy-live-banner .easy-lamp.is-on { background: #fff; box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.35); }
+.easy-live-banner .easy-btn-danger { border-color: #fff; color: #fff; }
+.easy-live-banner .easy-btn-danger:hover { background: rgba(255, 255, 255, 0.15); }
+.easy-onair-big { display: inline-flex; align-items: center; gap: 0.6rem; font-family: var(--font-data); font-weight: 800; letter-spacing: 0.12em; font-size: 1.25rem; }
+
+.easy-mic-btn { width: 100%; touch-action: none; user-select: none; -webkit-user-select: none; background: var(--bg-elevated); }
+.easy-mic-btn.is-on { background: var(--vu); border-color: var(--vu); color: #08110B; box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.25); }
+.easy-mic-row { display: flex; flex-wrap: wrap; gap: 0.8rem 1.5rem; align-items: center; }
+
+.easy-segment { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.3rem; border-radius: 14px; background: var(--bg-inset); border: 1px solid var(--border); }
+.easy-segment button {
+  display: grid; gap: 0.1rem; text-align: left; min-height: 52px; padding: 0.5rem 0.9rem;
+  border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--text-muted);
+  font: inherit; cursor: pointer;
+}
+.easy-segment button strong { color: var(--text); font-size: 0.98rem; }
+.easy-segment button span { font-size: 0.8rem; }
+.easy-segment button.is-on { background: var(--bg-surface); border-color: var(--brand); box-shadow: var(--shadow-sm); }
+
+.easy-songs li.is-playing { background: rgba(34, 197, 94, 0.12); }
+.easy-songs li.is-playing .easy-icon-btn { color: var(--vu-text); border-color: var(--vu); }
+
+.easy-wall { display: flex; gap: 1.25rem; align-items: flex-start; flex-wrap: wrap; }
+.easy-wall-side { flex: 1; min-width: 220px; display: grid; gap: 0.6rem; }
+.easy-wall-side h3 { margin: 0; }
+.easy-phone {
+  position: relative; width: 150px; aspect-ratio: 9 / 16; flex-shrink: 0;
+  border-radius: 16px; border: 3px solid var(--border-light); overflow: hidden;
+  background: #14161c center / cover no-repeat; color: #fff;
+}
+.easy-phone-name { position: absolute; inset: 0 0 auto; padding: 0.7rem 0.4rem; text-align: center; font-weight: 700; font-size: 0.72rem; background: rgba(0, 0, 0, 0.45); text-shadow: 0 1px 2px #000; }
+.easy-phone-band { position: absolute; inset: auto 0 0; height: 27%; display: grid; align-content: end; gap: 0.35rem; padding: 0.5rem 0.3rem 0.7rem; background: rgba(0, 0, 0, 0.55); text-align: center; }
+.easy-phone-wave { height: 16px; background: repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px 4px); mask: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); opacity: 0.85; }
+.easy-phone-now { font-size: 0.6rem; }
