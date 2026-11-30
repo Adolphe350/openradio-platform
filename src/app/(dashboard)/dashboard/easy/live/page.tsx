@@ -67,7 +67,13 @@ export default async function EasyLivePage({
       <h1 className="easy-title">Go live</h1>
       <p className="easy-lead">Talk to your listeners, play songs and ads, and record your show, right from this browser. No extra apps needed.</p>
 
-      <LiveStudio stationId={station.id} stationName={station.name} tracks={playable} initialAds={ads} />
+      <LiveStudio
+        stationId={station.id}
+        stationName={station.name}
+        tracks={playable}
+        initialAds={ads}
+        listenUrl={`/stream${station.mountPath.startsWith("/") ? station.mountPath : `/${station.mountPath}`}`}
+      />
 
       {rec_done ? (
         <p className="easy-success" role="status">
@@ -75,7 +81,6 @@ export default async function EasyLivePage({
         </p>
       ) : null}
       {rec_error ? <p className="easy-error" role="alert">{rec_error}</p> : null}
-      <div className="easy-cols easy-cols-even">
       <RecordedShows
         stationId={station.id}
         podcasts={podcasts}
@@ -102,14 +107,15 @@ export default async function EasyLivePage({
         {rs_saved ? <p className="easy-success" role="status"><Icon name="check" size={18} /> Saved. It starts within a few seconds while your radio is on air.</p> : null}
         {rs_error ? <p className="easy-error" role="alert">{rs_error}</p> : null}
 
+        <div className="easy-tt-grid">
+        <div className="easy-tt-info">
+        <h3 className="easy-sub">1. How it works</h3>
         <p className="easy-hint">
           <strong>What plays on TikTok?</strong> Exactly what your radio plays: your non-stop songs from the{" "}
           <a href={`/dashboard/easy/music?s=${station.id}`}>Music</a> page, and your voice and chosen songs while you are live here.
         </p>
 
-        <WallpaperPicker stationId={station.id} stationName={station.name} hasWallpaper={hasWallpaper} />
-
-        <details className="easy-help">
+        <details className="easy-help" open>
           <summary>How do I get my TikTok key?</summary>
           <ol className="easy-steps">
             <li>
@@ -125,8 +131,15 @@ export default async function EasyLivePage({
             YouTube: Server URL <code>rtmp://a.rtmp.youtube.com/live2</code> plus your stream key. Facebook: <code>rtmps://live-api-s.facebook.com:443/rtmp/</code> plus your stream key.
           </p>
         </details>
+        </div>
 
-        <form action={saveRestreamAction} className="easy-form">
+        <div className="easy-tt-wall">
+          <h3 className="easy-sub">2. Your video</h3>
+          <WallpaperPicker stationId={station.id} stationName={station.name} hasWallpaper={hasWallpaper} />
+        </div>
+
+        <form action={saveRestreamAction} className="easy-form easy-tt-form">
+          <h3 className="easy-sub">3. Connect TikTok</h3>
           <input type="hidden" name="stationId" value={station.id} />
           <label className="easy-field">
             <span>Server URL</span>
@@ -151,8 +164,8 @@ export default async function EasyLivePage({
           </SubmitButton>
           <p className="easy-hint">Untick and save when your TikTok LIVE is over, so it stops sending.</p>
         </form>
+        </div>
       </section>
-      </div>
     </div>
   );
 }

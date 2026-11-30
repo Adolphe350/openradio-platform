@@ -34,6 +34,13 @@ function fmt(sec: number) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type HearMode = "studio" | "listener" | "mute";
+const HEAR: { v: HearMode; label: string; help: string }[] = [
+  { v: "studio", label: "Studio", help: "You hear the music and ads right away, as you play them. Only your speakers change; the radio does not." },
+  { v: "listener", label: "Like a listener", help: "You hear your real radio, exactly what listeners hear (about 10 seconds late). Use headphones, or your microphone picks it up." },
+  { v: "mute", label: "Nothing", help: "Your speakers are silent. Listeners still hear everything as normal." },
+];
 const TALK_LEVEL = 0.2; // music level while the mic is on (when "lower music" is ticked)
 const FADES = [
   { v: 0, label: "Cut" },
@@ -55,11 +62,14 @@ export function LiveStudio({
   stationName,
   tracks,
   initialAds,
+  listenUrl,
 }: {
   stationId: string;
   stationName: string;
   tracks: Track[];
   initialAds: StudioAd[];
+  /** the public stream, for "hear it like a listener" */
+  listenUrl: string;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState("");
@@ -89,6 +99,10 @@ export function LiveStudio({
   const [adPlaying, setAdPlaying] = useState<string | null>(null);
   const [extLabel, setExtLabel] = useState<string | null>(null);
   const [extHelp, setExtHelp] = useState(false);
+  // What YOU hear on your computer. Never changes what goes on air.
+  const [hear, setHear] = useState<HearMode>("studio");
+  const [monVol, setMonVol] = useState(0.8);
+  const [hearVoice, setHearVoice] = useState(false);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -97,6 +111,9 @@ export function LiveStudio({
   const musicBusRef = useRef<GainNode | null>(null);
   const extBusRef = useRef<GainNode | null>(null);
   const extStreamRef = useRef<MediaStream | null>(null);
+  const monitorRef = useRef<GainNode | null>(null);
+  const voiceMonRef = useRef<GainNode | null>(null);
+  const listenElRef = useRef<HTMLAudioElement | null>(null);
   const decksRef = useRef<Deck[]>([]);
   const activeRef = useRef(0);
   const adElRef = useRef<HTMLAudioElement | null>(null);
@@ -161,6 +178,27 @@ export function LiveStudio({
   useEffect(() => {
     voiceRef.current?.setFilter(noiseFilter);
   }, [noiseFilter]);
+
+  // What you hear (your speakers only — the radio is not affected)
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    if (!ctx || phase !== "live") return;
+    const now = ctx.currentTime;
+    monitorRef.current?.gain.setTargetAtTime(hear === "studio" ? monVol : 0, now, 0.05);
+    voiceMonRef.current?.gain.setTargetAtTime(hearVoice ? 1 : 0, now, 0.05);
+    if (hear === "listener") {
+      if (!listenElRef.current) {
+        const a = new Audio(`${listenUrl}?t=${Date.now()}`);
+        listenElRef.current = a;
+        a.play().catch(() => setError("Could not play your radio stream. Press the button again."));
+      }
+      listenElRef.current.volume = monVol;
+    } else if (listenElRef.current) {
+      listenElRef.current.pause();
+      listenElRef.current.src = "";
+      listenElRef.current = null;
+    }
+  }, [hear, monVol, hearVoice, phase, listenUrl]);
 
   useEffect(() => {
     voiceRef.current?.setInputGain(micVol);
@@ -234,6 +272,10 @@ export function LiveStudio({
     }
     if (meterTimerRef.current) clearInterval(meterTimerRef.current);
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    listenElRef.current?.pause();
+    listenElRef.current = null;
+    monitorRef.current = null;
+    voiceMonRef.current = null;
     extStreamRef.current?.getTracks().forEach((t) => t.stop());
     extStreamRef.current = null;
     extBusRef.current = null;
@@ -522,7 +564,12 @@ export function LiveStudio({
       bus.gain.value = state.current.musicVol;
       musicBusRef.current = bus;
       bus.connect(mix);
-      bus.connect(ctx.destination);
+      // What you hear: one "monitor" knob between the studio and your speakers
+      const monitor = ctx.createGain();
+      monitor.gain.value = 0.8;
+      monitor.connect(ctx.destination);
+      monitorRef.current = monitor;
+      bus.connect(monitor);
 
       const decks: Deck[] = [0, 1].map((i) => {
         const el = new Audio();
@@ -570,7 +617,12 @@ export function LiveStudio({
       const adGain = ctx.createGain();
       ctx.createMediaElementSource(adEl).connect(adGain);
       adGain.connect(mix);
-      adGain.connect(ctx.destination);
+      adGain.connect(monitorRef.current!);
+      // optional: hear your own (on-air) voice — headphones only, or it echoes
+      const voiceMon = ctx.createGain();
+      voiceMon.gain.value = 0;
+      micOut.connect(voiceMon).connect(monitorRef.current!);
+      voiceMonRef.current = voiceMon;
       adElRef.current = adEl;
 
       // Mic level meter (a timer keeps working in a background tab)
@@ -871,6 +923,29 @@ export function LiveStudio({
           <span>Mic volume</span>
           <input type="range" min={0.5} max={3} step={0.1} value={micVol} onChange={(e) => setMicVol(Number(e.target.value))} />
         </label>
+        <div className="easy-hear">
+          <h4>What you hear</h4>
+          <div className="easy-chips" role="radiogroup" aria-label="What you hear">
+            {HEAR.map((h) => (
+              <button key={h.v} type="button" role="radio" aria-checked={hear === h.v} className={hear === h.v ? "is-on" : ""} onClick={() => setHear(h.v)}>
+                {h.label}
+              </button>
+            ))}
+          </div>
+          <p className="easy-hint">{HEAR.find((h) => h.v === hear)?.help}</p>
+          {hear !== "mute" ? (
+            <label className="easy-field-compact">
+              <span>My speakers / headphones volume</span>
+              <input type="range" min={0} max={1} step={0.05} value={monVol} onChange={(e) => setMonVol(Number(e.target.value))} />
+            </label>
+          ) : null}
+          {hear === "studio" ? (
+            <label className="easy-check">
+              <input type="checkbox" checked={hearVoice} onChange={(e) => setHearVoice(e.target.checked)} />
+              Hear my own voice (headphones only)
+            </label>
+          ) : null}
+        </div>
         {!hasGate ? <p className="easy-hint">This browser cannot run the click/noise filter. Chrome or Edge give the cleanest voice.</p> : null}
         <p className="easy-hint">Listeners hear you a few seconds later (usually 5–10 s). That is normal for online radio.</p>
       </section>
@@ -961,7 +1036,7 @@ export function LiveStudio({
 
         <div className="easy-deck-controls">
           <label className="easy-field-compact">
-            <span>Music volume</span>
+            <span>Music volume on air</span>
             <input type="range" min={0} max={1} step={0.05} value={musicVol} onChange={(e) => setMusicVol(Number(e.target.value))} />
           </label>
           <label className="easy-check">
