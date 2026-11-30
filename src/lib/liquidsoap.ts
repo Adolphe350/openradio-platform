@@ -208,6 +208,8 @@ export function generateLiqScript(cfg: LiqConfig): string {
   lines.push(``);
 
   // ── Live input ────────────────────────────────────────────────────────────
+  // port=9000 is a placeholder: docker/liquidsoap/start.sh rewrites it to a
+  // unique port per station so many stations can run side by side.
   lines.push(`# Live source — external encoder connects here`);
   lines.push(`live_input = input.harbor(`);
   lines.push(`  "/live/${cfg.stationId}",`);
