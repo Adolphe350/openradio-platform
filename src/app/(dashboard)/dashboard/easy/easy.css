@@ -334,16 +334,16 @@
 .easy-chips button { min-height: 40px; padding: 0 0.8rem; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-inset); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 .easy-chips button.is-on { background: var(--brand); border-color: var(--brand); color: #fff; }
 
-.easy-ads-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-.easy-ads-head h3 { margin: 0; }
-.easy-ad-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; max-height: 60vh; overflow: auto; }
-.easy-ad-list li { display: flex; align-items: center; gap: 0.4rem; border: 1px solid var(--border); border-radius: 12px; padding: 0.3rem; background: var(--bg-inset); }
-.easy-ad-list li.is-playing { border-color: var(--onair); background: rgba(230, 57, 70, 0.12); }
-.easy-ad-play { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.6rem; min-height: 52px; padding: 0.3rem 0.5rem; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; border-radius: 9px; }
-.easy-ad-play:hover { background: var(--bg-elevated); }
-.easy-ad-play > span { display: grid; min-width: 0; }
-.easy-ad-play strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.easy-ad-play span span { font-size: 0.8rem; color: var(--text-muted); }
+.easy-spots-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.easy-spots-head h3 { margin: 0; }
+.easy-spot-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; max-height: 60vh; overflow: auto; }
+.easy-spot-list li { display: flex; align-items: center; gap: 0.4rem; border: 1px solid var(--border); border-radius: 12px; padding: 0.3rem; background: var(--bg-inset); }
+.easy-spot-list li.is-playing { border-color: var(--onair); background: rgba(230, 57, 70, 0.12); }
+.easy-spot-play { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.6rem; min-height: 52px; padding: 0.3rem 0.5rem; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; border-radius: 9px; }
+.easy-spot-play:hover { background: var(--bg-elevated); }
+.easy-spot-play > span { display: grid; min-width: 0; }
+.easy-spot-play strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.easy-spot-play span span { font-size: 0.8rem; color: var(--text-muted); }
 .easy-confirm { display: inline-flex; gap: 0.3rem; }
 .easy-confirm .easy-btn { min-height: 40px; padding: 0 0.7rem; }
 
@@ -447,7 +447,7 @@
   .easy-console.is-live > .easy-col-music { grid-column: 2; }
   .easy-console.is-live > .easy-col-side { grid-column: 3; grid-row: auto; }
 }
-.easy-console .easy-ads .easy-ad-list { max-height: min(60vh, 640px); }
+.easy-console .easy-spots .easy-spot-list { max-height: min(60vh, 640px); }
 
 /* ── v4: use big screens, ads page, outside music ─────── */
 @media (min-width: 1100px) {
@@ -461,9 +461,9 @@
   .easy-console.is-live { grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(320px, 400px); }
 }
 .easy-console.is-setup > .easy-col-side { align-self: stretch; }
-.easy-console.is-setup > .easy-col-side > .easy-ads { height: 100%; }
+.easy-console.is-setup > .easy-col-side > .easy-spots { height: 100%; }
 
-.easy-ads.is-big .easy-ad-list { max-height: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.easy-spots.is-big .easy-spot-list { max-height: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 .easy-radio-list { border: 0; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
 .easy-radio { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.65rem 0.8rem; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-inset); cursor: pointer; }
 .easy-radio:has(input:checked) { border-color: var(--brand); background: var(--brand-dim); }
@@ -505,15 +505,15 @@
 @keyframes easy-onair { 50% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0.12); } }
 @media (prefers-reduced-motion: reduce) { .easy-col-mic .easy-mic-btn.is-on { animation: none; } }
 
-.easy-ad-drop {
+.easy-spot-drop {
   display: flex; align-items: center; justify-content: center; gap: 0.6rem; width: 100%;
   min-height: 64px; padding: 0.9rem 1rem; border: 2px dashed var(--border); border-radius: 14px;
   background: transparent; color: var(--text-secondary, inherit); font: inherit; font-weight: 600; cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
-.easy-ad-drop:hover, .easy-ad-drop.is-drag { border-color: var(--accent, #7c3aed); background: rgba(124, 58, 237, 0.08); color: inherit; }
-.easy-ad-drop:disabled { cursor: progress; opacity: 0.75; }
-.easy-ads.is-big .easy-ad-drop { min-height: 96px; }
+.easy-spot-drop:hover, .easy-spot-drop.is-drag { border-color: var(--accent, #7c3aed); background: rgba(124, 58, 237, 0.08); color: inherit; }
+.easy-spot-drop:disabled { cursor: progress; opacity: 0.75; }
+.easy-spots.is-big .easy-spot-drop { min-height: 96px; }
 .easy-count { display: inline-block; min-width: 1.6em; padding: 0 0.4em; border-radius: 99px; background: var(--bg-elevated); font-size: 0.8em; text-align: center; }
 
 .easy-pad { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
@@ -541,9 +541,9 @@
 
 /* ── v7: ad schedules ───────── */
 .easy-btn-sm { min-height: 34px; padding: 0 0.7rem; font-size: 0.85rem; gap: 0.35rem; }
-.easy-ad-actions { display: flex; gap: 0.4rem; align-items: center; }
-.easy-ad-list li { flex-wrap: wrap; }
-.easy-ad-sched { display: flex !important; align-items: center; gap: 0.3rem; color: #7c3aed; font-size: 0.8rem; font-weight: 600; }
+.easy-spot-actions { display: flex; gap: 0.4rem; align-items: center; }
+.easy-spot-list li { flex-wrap: wrap; }
+.easy-spot-sched { display: flex !important; align-items: center; gap: 0.3rem; color: #7c3aed; font-size: 0.8rem; font-weight: 600; }
 .easy-sched { flex-basis: 100%; display: grid; gap: 0.75rem; padding: 0.9rem; margin-top: 0.5rem; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated); }
 .easy-sched-row { display: grid; gap: 0.4rem; }
 .easy-sched-label { font-weight: 600; font-size: 0.85rem; }

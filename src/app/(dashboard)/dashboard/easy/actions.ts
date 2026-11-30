@@ -271,5 +271,5 @@ export async function saveAutoAdsAction(fd: FormData) {
   };
   await db.station.update({ where: { id: stationId }, data: { adsEvery: clamp("adsEvery"), jinglesEvery: clamp("jinglesEvery") } });
   await generateStationConfig(stationId).catch(() => {});
-  redirect(`/dashboard/easy/ads?s=${stationId}&saved=1`);
+  redirect(`/dashboard/easy/sounds?s=${stationId}&saved=1`);
 }

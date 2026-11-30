@@ -27,7 +27,7 @@ export function EasyShell({ userName, stations, setMode, signOut, children }: Pr
     { href: `/dashboard${q}`, label: "My radio", icon: "radio", active: pathname === "/dashboard" },
     { href: `/dashboard/easy/music${q}`, label: "Music", icon: "library", active: pathname.startsWith("/dashboard/easy/music") },
     { href: `/dashboard/easy/live${q}`, label: "Go live", icon: "mic", active: pathname.startsWith("/dashboard/easy/live") },
-    { href: `/dashboard/easy/ads${q}`, label: "Ads", icon: "volume", active: pathname.startsWith("/dashboard/easy/ads") },
+    { href: `/dashboard/easy/sounds${q}`, label: "Ads", icon: "volume", active: pathname.startsWith("/dashboard/easy/sounds") },
     { href: `/dashboard/easy/podcasts${q}`, label: "Podcasts", icon: "podcast", active: pathname.startsWith("/dashboard/easy/podcasts") },
   ];
 

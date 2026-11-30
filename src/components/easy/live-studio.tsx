@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { SongUploader } from "@/components/easy/song-uploader";
 import { createVoiceChain, type NoiseFilter, type VoiceChain } from "@/components/easy/voice-chain";
-import { AdsPanel, type StudioAd } from "@/components/easy/ads-panel";
+import { AdsPanel, type StudioAd } from "@/components/easy/spots-panel";
 
 type Track = { id: string; title: string; artist: string | null };
 
@@ -469,7 +469,7 @@ export function LiveStudio({
 
   // ── ads ──────────────────────────────────────────────────────────────────
   async function playAd(ad: StudioAd) {
-    const url = `/api/stations/${stationId}/ads/${ad.id}`;
+    const url = `/api/stations/${stationId}/spots/${ad.id}`;
     setError("");
     if (phaseRef.current !== "live") {
       // not live: a preview on your own speakers only
@@ -511,7 +511,7 @@ export function LiveStudio({
 
   // ── sound pad: jingles / effects play instantly on top of the music ──────
   async function playFx(ad: StudioAd) {
-    const url = `/api/stations/${stationId}/ads/${ad.id}`;
+    const url = `/api/stations/${stationId}/spots/${ad.id}`;
     setError("");
     if (phaseRef.current !== "live") {
       previewRef.current?.pause();
@@ -1021,7 +1021,7 @@ export function LiveStudio({
       </section>
 
       <section className="easy-card easy-col-music" aria-labelledby="music-title">
-        <div className="easy-ads-head">
+        <div className="easy-spots-head">
           <h3 id="music-title">Music</h3>
           <button type="button" className="easy-btn" onClick={() => setShowUpload((v) => !v)} aria-expanded={showUpload}>
             <Icon name="upload" size={16} /> {showUpload ? "Hide upload" : "Add songs"}

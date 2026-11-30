@@ -33,7 +33,7 @@ export function AdScheduleEditor({
   async function save() {
     setBusy(true);
     setErr("");
-    const res = await fetch(`/api/stations/${stationId}/ads/${adId}`, {
+    const res = await fetch(`/api/stations/${stationId}/spots/${adId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ times: times.join(","), perDay }),

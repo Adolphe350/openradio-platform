@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/icons";
 import { describeSchedule } from "@/lib/ad-schedule";
-import { AdScheduleEditor } from "./ad-schedule-editor";
+import { AdScheduleEditor } from "./spot-schedule-editor";
 
 export type AdKind = "ad" | "jingle";
 export type StudioAd = { id: string; title: string; durationSec: number | null; kind: AdKind; times?: string; perDay?: number };
@@ -99,7 +99,7 @@ export function AdsPanel({
   function play(ad: StudioAd) {
     if (!standalone) return onPlay!(ad);
     previewRef.current?.pause();
-    const a = new Audio(`/api/stations/${stationId}/ads/${ad.id}`);
+    const a = new Audio(`/api/stations/${stationId}/spots/${ad.id}`);
     previewRef.current = a;
     a.onended = () => setPreviewing(null);
     a.play().then(() => setPreviewing(ad.id)).catch(() => setErr("This sound could not be played."));
@@ -125,7 +125,7 @@ export function AdsPanel({
         fd.append("title", file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim());
         const dur = await audioDuration(file);
         if (dur) fd.append("durationSec", String(Math.round(dur)));
-        const res = await fetch(`/api/stations/${stationId}/ads`, { method: "POST", body: fd });
+        const res = await fetch(`/api/stations/${stationId}/spots`, { method: "POST", body: fd });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Upload failed");
         setItems((prev) => [{ ...(data.ad as StudioAd), kind }, ...prev]);
@@ -140,18 +140,18 @@ export function AdsPanel({
   async function remove(id: string) {
     if (playing === id) stop();
     setConfirmId(null);
-    const res = await fetch(`/api/stations/${stationId}/ads/${id}`, { method: "DELETE" }).catch(() => null);
+    const res = await fetch(`/api/stations/${stationId}/spots/${id}`, { method: "DELETE" }).catch(() => null);
     if (res?.ok) {
       setItems((prev) => prev.filter((a) => a.id !== id));
       if (standalone) router.refresh();
     } else setErr("Could not delete it. Try again.");
   }
 
-  const headId = `ads-${kind}-${big ? "page" : "studio"}`;
+  const headId = `spots-${kind}-${big ? "page" : "studio"}`;
 
   return (
-    <section className={`easy-card easy-ads${big ? " is-big" : ""}${pad ? " is-pad" : ""}`} aria-labelledby={headId}>
-      <div className="easy-ads-head">
+    <section className={`easy-card easy-spots${big ? " is-big" : ""}${pad ? " is-pad" : ""}`} aria-labelledby={headId}>
+      <div className="easy-spots-head">
         <h3 id={headId}>
           {t.title} <span className="easy-count">{items.length}</span>
         </h3>
@@ -160,7 +160,7 @@ export function AdsPanel({
 
       <button
         type="button"
-        className={`easy-ad-drop${drag ? " is-drag" : ""}`}
+        className={`easy-spot-drop${drag ? " is-drag" : ""}`}
         onClick={() => input.current?.click()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -205,10 +205,10 @@ export function AdsPanel({
           ))}
         </ul>
       ) : (
-        <ul className="easy-ad-list">
+        <ul className="easy-spot-list">
           {items.map((ad) => (
             <li key={ad.id} className={`${playing === ad.id ? "is-playing" : ""}${schedId === ad.id ? " is-editing" : ""}`}>
-              <button type="button" className="easy-ad-play" onClick={() => (playing === ad.id ? stop() : play(ad))}>
+              <button type="button" className="easy-spot-play" onClick={() => (playing === ad.id ? stop() : play(ad))}>
                 <Icon name={playing === ad.id ? "pause" : "play"} size={18} />
                 <span>
                   <strong>{ad.title}</strong>
@@ -216,7 +216,7 @@ export function AdsPanel({
                     {playing === ad.id ? (live ? "On air now · click to stop" : "Playing · click to stop") : ad.durationSec ? fmt(ad.durationSec) : "Ad"}
                   </span>
                   {describeSchedule(ad.times ?? "", ad.perDay ?? 0) ? (
-                    <span className="easy-ad-sched">
+                    <span className="easy-spot-sched">
                       <Icon name="clock" size={13} /> {describeSchedule(ad.times ?? "", ad.perDay ?? 0)}
                     </span>
                   ) : null}
@@ -232,7 +232,7 @@ export function AdsPanel({
                   </button>
                 </span>
               ) : (
-                <span className="easy-ad-actions">
+                <span className="easy-spot-actions">
                   <button type="button" className="easy-btn easy-btn-sm" onClick={() => setSchedId(schedId === ad.id ? null : ad.id)}>
                     <Icon name="clock" size={14} /> Schedule
                   </button>
