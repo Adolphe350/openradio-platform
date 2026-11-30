@@ -31,6 +31,8 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN addgroup -g 1001 -S nodejs
 RUN adduser -S nextjs -u 1001
+# ffmpeg turns live-show recordings into MP3
+RUN apk add --no-cache ffmpeg
 COPY --from=builder /app ./
 RUN chown -R nextjs:nodejs /app
 USER nextjs

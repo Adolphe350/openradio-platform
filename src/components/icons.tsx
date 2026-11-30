@@ -8,7 +8,7 @@ export type IconName =
   | "volume" | "mute" | "signal" | "globe" | "arrow-right" | "arrow-left" | "check"
   | "clock" | "mic" | "wave" | "radio" | "lock" | "sun" | "moon" | "logout" | "users"
   | "chart" | "link" | "code" | "alert" | "spinner" | "chevron-down" | "external" | "advanced"
-  | "record" | "search" | "x" | "menu" | "royalty";
+  | "record" | "search" | "x" | "menu" | "royalty" | "download";
 
 const paths: Record<IconName, React.ReactNode> = {
   dashboard: (<><rect x="3" y="3" width="8" height="10" rx="1.5" /><rect x="13" y="3" width="8" height="6" rx="1.5" /><rect x="13" y="11" width="8" height="10" rx="1.5" /><rect x="3" y="15" width="8" height="6" rx="1.5" /></>),
@@ -24,6 +24,7 @@ const paths: Record<IconName, React.ReactNode> = {
   admin: (<><path d="M12 2.5l8 3v6c0 5-3.4 8.6-8 10-4.6-1.4-8-5-8-10v-6z" /><path d="M9 12l2 2 4-4" /></>),
   plus: (<><path d="M12 5v14M5 12h14" /></>),
   upload: (<><path d="M12 15V3.5M7.5 8L12 3.5 16.5 8" /><path d="M4 15v4.5h16V15" /></>),
+  download: (<><path d="M12 3.5V15M7.5 10.5L12 15l4.5-4.5" /><path d="M4 15v4.5h16V15" /></>),
   play: (<><path d="M7 4.5v15l12.5-7.5z" fill="currentColor" stroke="none" /></>),
   pause: (<><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none" /><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none" /></>),
   volume: (<><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6M18.3 6.2a8 8 0 0 1 0 11.6" /></>),

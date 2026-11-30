@@ -6,9 +6,9 @@ import { pushLiveChunk } from "@/lib/live-input";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const MAX_CHUNK = 2 * 1024 * 1024;
+const MAX_CHUNK = 4 * 1024 * 1024;
 
-/** One ~1 s piece of the browser's live recording. */
+/** The browser's next piece(s) of live audio (everything recorded since the last send). */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ stationId: string }> }) {
   const { stationId } = await params;
   const user = await getApiUser();
@@ -19,7 +19,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sta
   if (buf.byteLength === 0) return NextResponse.json({ ok: true });
 
   // Only the user who started the show can feed it (checked inside).
-  if (!pushLiveChunk(stationId, user.id, buf)) {
+  const seqHeader = req.headers.get("x-chunk-seq");
+  const seq = seqHeader ? Number(seqHeader) : undefined;
+  if (!pushLiveChunk(stationId, user.id, buf, seq)) {
     return NextResponse.json({ error: "The live show is not running" }, { status: 409 });
   }
   return NextResponse.json({ ok: true });

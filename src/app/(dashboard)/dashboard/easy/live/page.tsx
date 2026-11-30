@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { Icon } from "@/components/icons";
 import { LiveStudio } from "@/components/easy/live-studio";
 import { WallpaperPicker } from "@/components/easy/wallpaper-picker";
+import { RecordedShows } from "@/components/easy/recorded-shows";
 import { findWallpaper } from "@/lib/restream-files";
 import { SubmitButton } from "@/components/easy/easy-bits";
 import { requireUser } from "@/lib/auth";
@@ -15,14 +16,14 @@ export const metadata = { title: "Go live – OpenRadio" };
 export default async function EasyLivePage({
   searchParams,
 }: {
-  searchParams: Promise<{ s?: string; rs_saved?: string; rs_error?: string }>;
+  searchParams: Promise<{ s?: string; rs_saved?: string; rs_error?: string; rec_done?: string; rec_error?: string }>;
 }) {
   const user = await requireUser();
-  const { s, rs_saved, rs_error } = await searchParams;
+  const { s, rs_saved, rs_error, rec_done, rec_error } = await searchParams;
   const { station } = await loadEasyStation(user.id, s);
   if (!station) redirect("/dashboard");
 
-  const [tracks, rs] = await Promise.all([
+  const [tracks, rs, ads, recordings, podcasts] = await Promise.all([
     db.track.findMany({
       where: { stationId: station.id },
       orderBy: { createdAt: "desc" },
@@ -33,6 +34,18 @@ export default async function EasyLivePage({
       where: { id: station.id },
       select: { restreamEnabled: true, restreamUrl: true, restreamKey: true },
     }),
+    db.stationAd.findMany({
+      where: { stationId: station.id },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, title: true, durationSec: true },
+    }),
+    db.recording.findMany({
+      where: { stationId: station.id, filePath: { not: null } },
+      orderBy: { startedAt: "desc" },
+      take: 50,
+      select: { id: true, title: true, status: true, startedAt: true, durationSec: true, sizeBytes: true },
+    }),
+    db.podcast.findMany({ where: { ownerId: user.id }, orderBy: { createdAt: "desc" }, select: { id: true, title: true } }),
   ]);
   const hasKey = Boolean(rs?.restreamKey);
   const hasWallpaper = Boolean(await findWallpaper(station.id));
@@ -40,9 +53,28 @@ export default async function EasyLivePage({
   return (
     <div className="easy-page">
       <h1 className="easy-title">Go live</h1>
-      <p className="easy-lead">Talk to your listeners and play songs, right from this browser. No extra apps needed.</p>
+      <p className="easy-lead">Talk to your listeners, play songs and ads, and record your show, right from this browser. No extra apps needed.</p>
 
-      <LiveStudio stationId={station.id} stationName={station.name} tracks={tracks} />
+      <LiveStudio stationId={station.id} stationName={station.name} tracks={tracks} initialAds={ads} />
+
+      {rec_done ? (
+        <p className="easy-success" role="status">
+          <Icon name="check" size={18} /> {rec_done === "podcast" ? "Your show is now an episode of your podcast." : "Your show was added to your radio's music. It will play in the non-stop rotation."}
+        </p>
+      ) : null}
+      {rec_error ? <p className="easy-error" role="alert">{rec_error}</p> : null}
+      <RecordedShows
+        stationId={station.id}
+        podcasts={podcasts}
+        shows={recordings.map((r) => ({
+          id: r.id,
+          title: r.title || "Live show",
+          status: r.status,
+          startedAt: r.startedAt.toISOString(),
+          durationSec: r.durationSec,
+          sizeBytes: r.sizeBytes,
+        }))}
+      />
 
       <section className="easy-card easy-tiktok" id="tiktok">
         <div className="easy-tiktok-head">

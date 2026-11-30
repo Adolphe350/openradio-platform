@@ -215,13 +215,19 @@ export function generateLiqScript(cfg: LiqConfig): string {
   // /api/source) to liquidsoap:<port>/live/<stationId>.
   lines.push(`# openradio-harbor-port: fixed ${cfg.harborPort}`);
   lines.push(`# Live source — "Go live" in the dashboard or an external encoder`);
+  // live_on is true from the moment a presenter connects until they hang up.
+  // While it is true the radio stays on the live show even if the audio
+  // briefly runs late (it never jumps back to AutoDJ mid-show).
+  lines.push(`live_on = ref(false)`);
   lines.push(`live_input = input.harbor(`);
   lines.push(`  "/live/${cfg.stationId}",`);
   lines.push(`  port=${cfg.harborPort},`);
-  lines.push(`  buffer=3.0,`);
-  lines.push(`  max=15.0,`);
+  lines.push(`  buffer=4.0,`);
+  lines.push(`  max=20.0,`);
   lines.push(`  user="source",`);
-  lines.push(`  password="${liqEscape(cfg.sourcePassword)}")`);
+  lines.push(`  password="${liqEscape(cfg.sourcePassword)}",`);
+  lines.push(`  on_connect=fun (_) -> live_on.set(true),`);
+  lines.push(`  on_disconnect=fun () -> live_on.set(false))`);
   lines.push(``);
 
   // ── AutoDJ — static playlist ──────────────────────────────────────────────
@@ -322,12 +328,15 @@ export function generateLiqScript(cfg: LiqConfig): string {
   lines.push(``);
 
   // ── Live override ─────────────────────────────────────────────────────────
-  lines.push(`# Live encoder takes absolute priority`);
-  lines.push(`radio = fallback(track_sensitive=false, [live_input, radio, blank()])`);
+  lines.push(`# Live presenter takes absolute priority for as long as they are connected`);
+  lines.push(`radio = fallback(track_sensitive=false, [radio, blank()])`);
+  lines.push(`live_show = fallback(track_sensitive=false, [live_input, blank()])`);
+  lines.push(`radio = switch(track_sensitive=false, [({live_on()}, live_show), ({true}, radio)])`);
   lines.push(``);
 
   // ── Buffer ────────────────────────────────────────────────────────────────
-  lines.push(`radio = mksafe(buffer(buffer=8.0, max=30.0, fallible=false, radio))`);
+  // Short buffer: keeps the delay listeners hear small (mic on/off feels quick)
+  lines.push(`radio = mksafe(buffer(buffer=3.0, max=20.0, fallible=false, radio))`);
   lines.push(``);
 
   // ── Icecast output ────────────────────────────────────────────────────────

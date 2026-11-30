@@ -1,12 +1,15 @@
 "use server";
 
 import crypto from "crypto";
+import { copyFile, mkdir, rm } from "fs/promises";
+import path from "path";
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { env } from "@/lib/env";
 import { generateStationConfig } from "@/lib/generate-station-config";
 import { generateUniqueMountPath } from "@/lib/mount";
 import { slugify } from "@/lib/slug";
@@ -154,4 +157,105 @@ export async function deleteEasyEpisodeAction(fd: FormData) {
   if (!podcast) redirect("/dashboard/easy/podcasts");
   await db.episode.deleteMany({ where: { id: episodeId, podcastId } });
   revalidatePath(`/dashboard/easy/podcasts/${podcastId}`);
+}
+
+// ── Recorded live shows ──────────────────────────────────────────────────────
+
+async function ownedRecording(fd: FormData, userId: string) {
+  const stationId = val(fd, "stationId");
+  const recordingId = val(fd, "recordingId");
+  await owned(stationId, userId);
+  const rec = await db.recording.findFirst({ where: { id: recordingId, stationId } });
+  if (!rec?.filePath || rec.status !== "done") redirect(`/dashboard/easy/live?s=${stationId}&rec_error=${encodeURIComponent("That recording is not ready yet.")}#recordings`);
+  return { stationId, rec: rec as typeof rec & { filePath: string } };
+}
+
+function recExt(rec: { filePath: string }) {
+  return rec.filePath.endsWith(".mp3") ? "mp3" : "webm";
+}
+
+export async function renameRecordingAction(fd: FormData) {
+  const user = await requireUser();
+  const stationId = val(fd, "stationId");
+  await owned(stationId, user.id);
+  const title = val(fd, "title").slice(0, 150);
+  if (title) await db.recording.updateMany({ where: { id: val(fd, "recordingId"), stationId }, data: { title } });
+  revalidatePath("/dashboard/easy/live");
+}
+
+export async function deleteRecordingAction(fd: FormData) {
+  const user = await requireUser();
+  const stationId = val(fd, "stationId");
+  await owned(stationId, user.id);
+  const rec = await db.recording.findFirst({ where: { id: val(fd, "recordingId"), stationId } });
+  if (rec) {
+    await db.recording.delete({ where: { id: rec.id } });
+    if (rec.filePath) await rm(rec.filePath, { force: true }).catch(() => {});
+  }
+  revalidatePath("/dashboard/easy/live");
+}
+
+/** Put a recorded show in the radio's music, so the non-stop radio replays it. */
+export async function recordingToRadioAction(fd: FormData) {
+  const user = await requireUser();
+  const { stationId, rec } = await ownedRecording(fd, user.id);
+  const ext = recExt(rec);
+  const safeName = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+  const dir = path.join(env.UPLOAD_DIR, stationId);
+  await mkdir(dir, { recursive: true });
+  const filePath = path.join(dir, safeName);
+  await copyFile(rec.filePath, filePath);
+
+  await db.$transaction(async (tx) => {
+    const track = await tx.track.create({
+      data: {
+        stationId,
+        createdByUserId: user.id,
+        title: rec.title || "Live show",
+        artist: "Live show",
+        durationSec: rec.durationSec,
+        filePath,
+        fileSizeBytes: rec.sizeBytes,
+        mimeType: rec.mimeType || (ext === "mp3" ? "audio/mpeg" : "audio/webm"),
+        fileUrl: `/api/stations/${stationId}/files/${safeName}`,
+      },
+    });
+    const playlist = await tx.playlist.upsert({
+      where: { stationId_name: { stationId, name: "Main Rotation" } },
+      update: {},
+      create: { stationId, createdById: user.id, name: "Main Rotation", isDefault: true },
+    });
+    const top = await tx.playlistTrack.aggregate({ where: { playlistId: playlist.id }, _max: { position: true } });
+    await tx.playlistTrack.create({ data: { playlistId: playlist.id, trackId: track.id, position: (top._max.position ?? 0) + 1 } });
+  });
+  await generateStationConfig(stationId).catch(() => {});
+  redirect(`/dashboard/easy/live?s=${stationId}&rec_done=radio#recordings`);
+}
+
+/** Publish a recorded show as a podcast episode. */
+export async function recordingToPodcastAction(fd: FormData) {
+  const user = await requireUser();
+  const { stationId, rec } = await ownedRecording(fd, user.id);
+  const podcast = await db.podcast.findFirst({ where: { id: val(fd, "podcastId"), ownerId: user.id }, select: { id: true } });
+  if (!podcast) redirect(`/dashboard/easy/live?s=${stationId}&rec_error=${encodeURIComponent("Choose one of your podcasts first.")}#recordings`);
+
+  const ext = recExt(rec);
+  const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+  const dir = path.join(env.UPLOAD_DIR, "podcasts", podcast.id);
+  await mkdir(dir, { recursive: true });
+  const filePath = path.join(dir, safeName);
+  await copyFile(rec.filePath, filePath);
+  await db.episode.create({
+    data: {
+      podcastId: podcast.id,
+      title: rec.title || "Live show",
+      filePath,
+      fileUrl: `/api/podcasts/${podcast.id}/files/${safeName}`,
+      durationSec: rec.durationSec,
+      sizeBytes: rec.sizeBytes,
+      mimeType: rec.mimeType || (ext === "mp3" ? "audio/mpeg" : "audio/webm"),
+    },
+  });
+  revalidatePath(`/dashboard/easy/podcasts/${podcast.id}`);
+  redirect(`/dashboard/easy/live?s=${stationId}&rec_done=podcast#recordings`);
 }

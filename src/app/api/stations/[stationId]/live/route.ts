@@ -32,7 +32,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const owned = await ownedStation(stationId);
   if (owned.error) return owned.error;
 
-  const body = (await req.json().catch(() => ({}))) as { action?: string; mimeType?: string; title?: string };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; mimeType?: string; title?: string; record?: boolean };
   if (body.action === "stop") {
     stopLive(stationId);
     await writeNowPlaying(stationId, "Live radio");
@@ -54,7 +54,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   }
 
   try {
-    await startLive(stationId, owned.user.id, mimeType);
+    await startLive(stationId, owned.user.id, mimeType, { record: body.record !== false });
     await writeNowPlaying(stationId, "LIVE NOW");
     return NextResponse.json({ live: true });
   } catch (err) {

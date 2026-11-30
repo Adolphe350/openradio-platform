@@ -3,6 +3,7 @@ import net from "net";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { ensureHarborPort, generateStationConfig } from "@/lib/generate-station-config";
+import { finishRecording, startRecording, writeRecording, type ActiveRecording } from "@/lib/live-recorder";
 
 /**
  * Live input → Liquidsoap harbor (liquidsoap:<Station.harborPort>/live/<id>).
@@ -66,7 +67,7 @@ export async function openHarborSocket(station: LiveStation, contentType: string
 // open and write the chunks into it. The app runs as a single Node process,
 // so an in-memory map is enough.
 
-type Session = { socket: net.Socket; userId: string; lastChunkAt: number; watchdog: NodeJS.Timeout };
+type Session = { socket: net.Socket; userId: string; lastChunkAt: number; watchdog: NodeJS.Timeout; recording: ActiveRecording | null; lastSeq: number };
 
 const globalForLive = globalThis as unknown as { __openradioLive?: Map<string, Session> };
 const sessions = (globalForLive.__openradioLive ??= new Map<string, Session>());
@@ -78,16 +79,26 @@ export function isLive(stationId: string) {
   return Boolean(s && !s.socket.destroyed);
 }
 
+function endSession(stationId: string, s: Session) {
+  if (sessions.get(stationId) === s) sessions.delete(stationId);
+  clearInterval(s.watchdog);
+  finishRecording(s.recording);
+  s.recording = null;
+}
+
 export function stopLive(stationId: string) {
   const s = sessions.get(stationId);
   if (!s) return;
-  clearInterval(s.watchdog);
+  endSession(stationId, s);
   s.socket.end();
   setTimeout(() => s.socket.destroy(), 1000);
-  sessions.delete(stationId);
 }
 
-export async function startLive(stationId: string, userId: string, contentType: string) {
+export function liveRecordingId(stationId: string): string | null {
+  return sessions.get(stationId)?.recording?.id ?? null;
+}
+
+export async function startLive(stationId: string, userId: string, contentType: string, opts: { record?: boolean } = {}) {
   stopLive(stationId);
   const station = await db.station.findUnique({
     where: { id: stationId },
@@ -117,27 +128,46 @@ export async function startLive(stationId: string, userId: string, contentType: 
   }
   if (!socket) throw lastError instanceof Error ? lastError : new Error("Could not go live");
 
+  // Keep the socket steady: no Nagle delay, and never let a slow reader stall us
+  socket.setNoDelay(true);
+  socket.setKeepAlive(true, 10_000);
+
+  let recording: ActiveRecording | null = null;
+  if (opts.record) {
+    const st = await db.station.findUnique({ where: { id: stationId }, select: { name: true } });
+    recording = await startRecording(stationId, st?.name ?? "Live show").catch((err) => {
+      console.error("[live] could not start recording", err);
+      return null;
+    });
+  }
+
   const session: Session = {
     socket,
     userId,
+    recording,
+    lastSeq: -1,
     lastChunkAt: Date.now(),
     watchdog: setInterval(() => {
       if (Date.now() - session.lastChunkAt > IDLE_MS) stopLive(stationId);
     }, 5000),
   };
-  socket.on("close", () => {
-    if (sessions.get(stationId) === session) {
-      clearInterval(session.watchdog);
-      sessions.delete(stationId);
-    }
-  });
+  socket.on("close", () => endSession(stationId, session));
   sessions.set(stationId, session);
 }
 
-export function pushLiveChunk(stationId: string, userId: string, chunk: Buffer): boolean {
+/**
+ * seq = the browser's batch number. A retried batch that already arrived (its
+ * reply got lost) is ignored, so audio never repeats or corrupts the stream.
+ */
+export function pushLiveChunk(stationId: string, userId: string, chunk: Buffer, seq?: number): boolean {
   const s = sessions.get(stationId);
   if (!s || s.userId !== userId || s.socket.destroyed) return false;
   s.lastChunkAt = Date.now();
+  if (seq !== undefined && Number.isFinite(seq)) {
+    if (seq <= s.lastSeq) return true;
+    s.lastSeq = seq;
+  }
   s.socket.write(chunk);
+  writeRecording(s.recording, chunk);
   return true;
 }

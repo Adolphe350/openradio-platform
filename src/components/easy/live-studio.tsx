@@ -2,11 +2,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
+import { SongUploader } from "@/components/easy/song-uploader";
+import { createVoiceChain, type NoiseFilter, type VoiceChain } from "@/components/easy/voice-chain";
 
 type Track = { id: string; title: string; artist: string | null };
+export type StudioAd = { id: string; title: string; durationSec: number | null };
 
 type Phase = "idle" | "starting" | "live";
 type MicMode = "toggle" | "hold";
+
+type Deck = {
+  el: HTMLAudioElement;
+  gain: GainNode;
+  token: number; // bumps whenever the deck gets a new job; stale timers/handlers check it
+  track: Track | null;
+  autoFired: boolean;
+};
 
 function pickMime(): string {
   const options = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
@@ -15,33 +26,50 @@ function pickMime(): string {
 }
 
 function fmt(sec: number) {
-  if (!Number.isFinite(sec)) return "0:00";
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = Math.floor(sec % 60);
   return `${h > 0 ? `${h}:` : ""}${String(m).padStart(h > 0 ? 2 : 1, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-const TALK_LEVEL = 0.2; // music volume while the mic is on (when "lower music" is ticked)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const TALK_LEVEL = 0.2; // music level while the mic is on (when "lower music" is ticked)
+const FADES = [
+  { v: 0, label: "Cut" },
+  { v: 3, label: "3 s" },
+  { v: 5, label: "5 s" },
+  { v: 8, label: "8 s" },
+];
 
 /**
- * Browser "Go live".
+ * Browser "Go live" studio.
  *
- * Mic + songs are mixed with Web Audio and recorded as WebM/Opus in 1-second
- * pieces, sent in order to /api/stations/:id/live/chunk. While live, the radio
- * plays exactly this mix (its normal non-stop music pauses) and returns to the
- * non-stop music when the show ends.
- *
- * Mic: "Click on / off" keeps the mic open until clicked again; "Hold to talk"
- * opens it only while the button (or the Space bar) is held. Music goes down
- * while the mic is on and back up when it is off.
+ * Mic (cleaned up by the voice chain) + two music players (for crossfades) +
+ * an ads player are mixed with Web Audio and recorded as WebM/Opus. Every
+ * half second, everything recorded so far is sent in ONE request, so a slow
+ * connection catches up instead of falling further behind.
  */
-export function LiveStudio({ stationId, stationName, tracks }: { stationId: string; stationName: string; tracks: Track[] }) {
+export function LiveStudio({
+  stationId,
+  stationName,
+  tracks,
+  initialAds,
+}: {
+  stationId: string;
+  stationName: string;
+  tracks: Track[];
+  initialAds: StudioAd[];
+}) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState("");
   const [micMode, setMicMode] = useState<MicMode>("toggle");
   const [micOn, setMicOn] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [noiseFilter, setNoiseFilter] = useState<NoiseFilter>("normal");
+  const [micVol, setMicVol] = useState(1);
+  const [hasGate, setHasGate] = useState(true);
   const [elapsed, setElapsed] = useState(0);
   const [song, setSong] = useState<Track | null>(null);
   const [paused, setPaused] = useState(false);
@@ -50,47 +78,79 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
   const [duck, setDuck] = useState(true);
   const [auto, setAuto] = useState(true);
   const [shuffle, setShuffle] = useState(false);
+  const [fade, setFade] = useState(5);
   const [filter, setFilter] = useState("");
+  const [record, setRecord] = useState(true);
+  const [slowNet, setSlowNet] = useState(false);
+  const [showUpload, setShowUpload] = useState(false);
+  const [adPlaying, setAdPlaying] = useState<string | null>(null);
 
   const ctxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
-  const micGainRef = useRef<GainNode | null>(null);
-  const musicGainRef = useRef<GainNode | null>(null);
-  const musicElRef = useRef<HTMLAudioElement | null>(null);
+  const voiceRef = useRef<VoiceChain | null>(null);
+  const micOutRef = useRef<GainNode | null>(null);
+  const musicBusRef = useRef<GainNode | null>(null);
+  const decksRef = useRef<Deck[]>([]);
+  const activeRef = useRef(0);
+  const adElRef = useRef<HTMLAudioElement | null>(null);
+  const adSeqRef = useRef(0);
+  const adResumeRef = useRef(false);
+  const previewRef = useRef<HTMLAudioElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const meterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const queueRef = useRef<Blob[]>([]);
+  const mimeRef = useRef("");
+  const seqRef = useRef(0);
   const sendingRef = useRef(false);
   const phaseRef = useRef<Phase>("idle");
   const startedAtRef = useRef(0);
-  const state = useRef({ micOn: false, musicVol: 0.85, duck: true, auto: true, shuffle: false, songId: "" as string });
+  const failRef = useRef(0);
+  const tracksRef = useRef(tracks);
+  const state = useRef({ micOn: false, musicVol: 0.85, duck: true, auto: true, shuffle: false, fade: 5, ad: false });
 
   phaseRef.current = phase;
-  state.current.micOn = micOn;
-  state.current.musicVol = musicVol;
-  state.current.duck = duck;
-  state.current.auto = auto;
-  state.current.shuffle = shuffle;
+  tracksRef.current = tracks;
+  Object.assign(state.current, { micOn, musicVol, duck, auto, shuffle, fade, ad: adPlaying !== null });
 
   const shown = useMemo(() => {
     const f = filter.trim().toLowerCase();
     const list = f ? tracks.filter((t) => `${t.title} ${t.artist ?? ""}`.toLowerCase().includes(f)) : tracks;
-    return list.slice(0, 80);
+    return list.slice(0, 100);
   }, [filter, tracks]);
 
-  // ── volume rules: mic gain follows the mic button, music dips while mic is on
+  // ── levels: mic on/off is a hard switch; music dips while you talk and is
+  //    silent while an ad plays
   const applyLevels = useCallback(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
     const s = state.current;
-    micGainRef.current?.gain.setTargetAtTime(s.micOn ? 1 : 0, ctx.currentTime, 0.03);
-    const music = s.musicVol * (s.duck && s.micOn ? TALK_LEVEL : 1);
-    musicGainRef.current?.gain.setTargetAtTime(music, ctx.currentTime, 0.25);
+    const now = ctx.currentTime;
+    const mic = micOutRef.current?.gain;
+    if (mic) {
+      mic.cancelScheduledValues(now);
+      mic.setValueAtTime(mic.value, now);
+      mic.linearRampToValueAtTime(s.micOn ? 1 : 0, now + 0.04);
+    }
+    const bus = musicBusRef.current?.gain;
+    if (bus) {
+      const target = s.ad ? 0 : s.musicVol * (s.duck && s.micOn ? TALK_LEVEL : 1);
+      bus.cancelScheduledValues(now);
+      bus.setValueAtTime(bus.value, now);
+      bus.linearRampToValueAtTime(target, now + (s.ad ? 0.6 : 0.35));
+    }
   }, []);
 
   useEffect(() => {
     applyLevels();
-  }, [micOn, musicVol, duck, applyLevels]);
+  }, [micOn, musicVol, duck, adPlaying, applyLevels]);
+
+  useEffect(() => {
+    voiceRef.current?.setFilter(noiseFilter);
+  }, [noiseFilter]);
+
+  useEffect(() => {
+    voiceRef.current?.setInputGain(micVol);
+  }, [micVol]);
 
   // Tab title shows LIVE so it is obvious even in another tab
   useEffect(() => {
@@ -102,7 +162,6 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
     };
   }, [phase, stationName]);
 
-  // Warn before closing the tab while live
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
       if (phaseRef.current === "live") {
@@ -140,6 +199,12 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
 
   useEffect(() => () => cleanup(), []);
 
+  useEffect(() => {
+    if (phase !== "live") return;
+    const t = setInterval(() => setElapsed((Date.now() - startedAtRef.current) / 1000), 500);
+    return () => clearInterval(t);
+  }, [phase]);
+
   function cleanup() {
     try {
       if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
@@ -148,35 +213,51 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
     }
     if (meterTimerRef.current) clearInterval(meterTimerRef.current);
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
-    musicElRef.current?.pause();
+    for (const d of decksRef.current) {
+      d.token++;
+      d.el.pause();
+    }
+    adElRef.current?.pause();
     ctxRef.current?.close().catch(() => {});
     recorderRef.current = null;
     micStreamRef.current = null;
     ctxRef.current = null;
-    musicElRef.current = null;
+    voiceRef.current = null;
+    decksRef.current = [];
+    adElRef.current = null;
     meterTimerRef.current = null;
     queueRef.current = [];
   }
 
+  // ── sending audio: everything recorded so far goes in one request ────────
   async function pump() {
     if (sendingRef.current) return;
     sendingRef.current = true;
     try {
       while (queueRef.current.length > 0 && phaseRef.current === "live") {
-        const blob = queueRef.current.shift()!;
+        const parts = queueRef.current.splice(0, queueRef.current.length);
+        const body = new Blob(parts, { type: mimeRef.current });
+        const seq = ++seqRef.current;
         let ok = false;
-        for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        const t0 = performance.now();
+        for (let attempt = 0; attempt < 5 && !ok && phaseRef.current === "live"; attempt++) {
           try {
-            const res = await fetch(`/api/stations/${stationId}/live/chunk`, { method: "POST", body: blob });
+            const res = await fetch(`/api/stations/${stationId}/live/chunk`, {
+              method: "POST",
+              body,
+              headers: { "x-chunk-seq": String(seq) },
+            });
             if (res.status === 409 || res.status === 401) {
               stopShow("Your live show stopped because the connection dropped. Press Go live to start again.");
               return;
             }
             ok = res.ok;
+            if (!ok) await sleep(300);
           } catch {
-            await new Promise((r) => setTimeout(r, 500));
+            await sleep(500);
           }
         }
+        setSlowNet(!ok || performance.now() - t0 > 2500 || queueRef.current.length > 4);
       }
     } finally {
       sendingRef.current = false;
@@ -191,56 +272,176 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
     }).catch(() => {});
   }
 
-  // ── songs ────────────────────────────────────────────────────────────────
-  function playSong(t: Track) {
-    const el = musicElRef.current;
-    if (!el) return;
-    setError("");
-    state.current.songId = t.id;
-    el.src = `/api/audio/${t.id}`;
-    ctxRef.current?.resume().catch(() => {});
-    el.play()
-      .then(() => {
-        setSong(t);
-        setPaused(false);
-        tellServerSong(t.artist && t.artist !== "Unknown Artist" ? `${t.title} – ${t.artist}` : t.title);
-      })
-      .catch(() => {
-        setError(`"${t.title}" could not be played. Skipping it.`);
-        if (state.current.auto) nextSong();
-      });
+  function songLabel(t: Track) {
+    return t.artist && t.artist !== "Unknown Artist" ? `${t.title} – ${t.artist}` : t.title;
   }
 
-  function nextSong() {
-    if (tracks.length === 0) return;
+  // ── music: two players, so a new song fades in while the old fades out ──
+  function currentDeck(): Deck | undefined {
+    return decksRef.current[activeRef.current];
+  }
+
+  async function playSong(t: Track) {
+    const ctx = ctxRef.current;
+    const decks = decksRef.current;
+    if (!ctx || decks.length < 2) return;
+    setError("");
+    if (adElRef.current && !adElRef.current.paused) stopAd(false);
+
+    const cur = decks[activeRef.current];
+    const nextIdx = 1 - activeRef.current;
+    const nxt = decks[nextIdx];
+    const fadeSec = state.current.fade;
+    const crossfade = fadeSec > 0 && cur.track !== null && !cur.el.paused;
+
+    const myToken = ++nxt.token;
+    nxt.track = t;
+    nxt.autoFired = false;
+    nxt.el.src = `/api/audio/${t.id}`;
+    nxt.gain.gain.cancelScheduledValues(ctx.currentTime);
+    nxt.gain.gain.setValueAtTime(crossfade ? 0 : 1, ctx.currentTime);
+    await ctx.resume().catch(() => {});
+    try {
+      await nxt.el.play();
+    } catch {
+      if (myToken !== nxt.token) return;
+      nxt.track = null;
+      failRef.current++;
+      const skip = state.current.auto && failRef.current < 6;
+      setError(`"${t.title}" could not be played${skip ? ", playing the next song" : ""}.`);
+      if (skip) void playNext(t.id);
+      return;
+    }
+    if (myToken !== nxt.token) return;
+    failRef.current = 0;
+
+    const now = ctx.currentTime;
+    const outToken = ++cur.token; // the old song can no longer trigger "next"
+    if (crossfade) {
+      nxt.gain.gain.setValueAtTime(0, now);
+      nxt.gain.gain.linearRampToValueAtTime(1, now + fadeSec);
+      cur.gain.gain.cancelScheduledValues(now);
+      cur.gain.gain.setValueAtTime(cur.gain.gain.value, now);
+      cur.gain.gain.linearRampToValueAtTime(0, now + fadeSec);
+      setTimeout(() => {
+        if (cur.token === outToken) {
+          cur.el.pause();
+          cur.track = null;
+        }
+      }, fadeSec * 1000 + 250);
+    } else {
+      cur.el.pause();
+      cur.track = null;
+      nxt.gain.gain.setValueAtTime(1, now);
+    }
+    activeRef.current = nextIdx;
+    setSong(t);
+    setPaused(false);
+    setSongPos({ t: 0, d: Number.isFinite(nxt.el.duration) ? nxt.el.duration : 0 });
+    tellServerSong(songLabel(t));
+  }
+
+  function playNext(afterId?: string) {
+    const list = tracksRef.current;
+    if (list.length === 0) return;
+    const currentId = afterId ?? currentDeck()?.track?.id ?? "";
     let next: Track;
     if (state.current.shuffle) {
-      next = tracks[Math.floor(Math.random() * tracks.length)];
-      if (tracks.length > 1 && next.id === state.current.songId) next = tracks[(tracks.indexOf(next) + 1) % tracks.length];
+      next = list[Math.floor(Math.random() * list.length)];
+      if (list.length > 1 && next.id === currentId) next = list[(list.indexOf(next) + 1) % list.length];
     } else {
-      const i = tracks.findIndex((x) => x.id === state.current.songId);
-      next = tracks[(i + 1) % tracks.length];
+      const i = list.findIndex((x) => x.id === currentId);
+      next = list[(i + 1) % list.length];
     }
-    playSong(next);
+    return playSong(next);
   }
 
   function togglePause() {
-    const el = musicElRef.current;
-    if (!el || !song) return;
-    if (el.paused) {
-      el.play().then(() => setPaused(false)).catch(() => {});
+    const d = currentDeck();
+    if (!d?.track) return;
+    if (d.el.paused) {
+      d.el.play().then(() => setPaused(false)).catch(() => {});
     } else {
-      el.pause();
+      d.el.pause();
       setPaused(true);
     }
   }
 
-  function stopSong() {
-    musicElRef.current?.pause();
-    state.current.songId = "";
+  function stopMusic() {
+    const ctx = ctxRef.current;
+    const d = currentDeck();
+    if (!ctx || !d) return;
+    const tok = ++d.token;
+    const now = ctx.currentTime;
+    d.gain.gain.cancelScheduledValues(now);
+    d.gain.gain.setValueAtTime(d.gain.gain.value, now);
+    d.gain.gain.linearRampToValueAtTime(0, now + 1.2);
+    setTimeout(() => {
+      if (d.token === tok) {
+        d.el.pause();
+        d.track = null;
+      }
+    }, 1300);
     setSong(null);
     setPaused(false);
     tellServerSong("");
+  }
+
+  // ── ads ──────────────────────────────────────────────────────────────────
+  async function playAd(ad: StudioAd) {
+    const url = `/api/stations/${stationId}/ads/${ad.id}`;
+    setError("");
+    if (phaseRef.current !== "live") {
+      // not live: a preview on your own speakers only
+      previewRef.current?.pause();
+      const a = new Audio(url);
+      previewRef.current = a;
+      a.onended = () => setAdPlaying(null);
+      a.play().then(() => setAdPlaying(ad.id)).catch(() => setError("This ad could not be played."));
+      return;
+    }
+
+    const el = adElRef.current;
+    if (!el) return;
+    const seq = ++adSeqRef.current;
+    const d = currentDeck();
+    // music fades out, pauses, and continues when the ad ends
+    if (!adPlaying) adResumeRef.current = Boolean(d?.track && !d.el.paused);
+    setAdPlaying(ad.id);
+    state.current.ad = true;
+    applyLevels();
+    setTimeout(() => {
+      if (adSeqRef.current === seq && d && adResumeRef.current) d.el.pause();
+    }, 650);
+    el.src = url;
+    el.onended = () => {
+      if (adSeqRef.current === seq) stopAd(true);
+    };
+    try {
+      await ctxRef.current?.resume();
+      await el.play();
+      tellServerSong(`Ad: ${ad.title}`);
+    } catch {
+      if (adSeqRef.current === seq) {
+        setError("This ad could not be played.");
+        stopAd(true);
+      }
+    }
+  }
+
+  function stopAd(resumeMusic: boolean) {
+    adSeqRef.current++;
+    adElRef.current?.pause();
+    previewRef.current?.pause();
+    setAdPlaying(null);
+    state.current.ad = false;
+    const d = currentDeck();
+    if (resumeMusic && adResumeRef.current && d?.track) {
+      d.el.play().catch(() => {});
+      tellServerSong(songLabel(d.track));
+    }
+    adResumeRef.current = false;
+    applyLevels();
   }
 
   // ── go live / end ────────────────────────────────────────────────────────
@@ -251,57 +452,99 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
       setError("This browser cannot go live. Please use Chrome, Edge or Firefox on a computer or Android phone.");
       return;
     }
+    previewRef.current?.pause();
+    setAdPlaying(null);
 
-    // Create + resume the audio engine NOW, inside the click. Created later
-    // (after the microphone prompt) browsers start it paused, and then the
-    // mic, the songs and the music dip are all silent.
-    const ctx = new AudioContext();
+    // Create + resume the audio engine NOW, inside the click (browsers keep
+    // one created later, after the microphone prompt, paused = silent).
+    const ctx = new AudioContext({ latencyHint: "interactive" });
     ctxRef.current = ctx;
     void ctx.resume();
 
     setPhase("starting");
     try {
       const mic = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          // Auto-gain pushes background noise UP whenever you are quiet; the
+          // compressor in the voice chain keeps your level steady instead.
+          autoGainControl: false,
+          channelCount: 1,
+          // Chrome's voice isolation, where the device supports it
+          ...({ voiceIsolation: true } as Record<string, boolean>),
+        },
       });
       micStreamRef.current = mic;
       await ctx.resume();
 
       const mix = ctx.createMediaStreamDestination();
 
-      const micSrc = ctx.createMediaStreamSource(mic);
-      const micGain = ctx.createGain();
-      micGain.gain.value = 0;
-      micGainRef.current = micGain;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      micSrc.connect(analyser);
-      micSrc.connect(micGain).connect(mix);
+      // Mic: cleaned-up voice → on/off switch → mix (never to your speakers: no echo)
+      const voice = await createVoiceChain(ctx, ctx.createMediaStreamSource(mic));
+      voice.setFilter(noiseFilter);
+      voice.setInputGain(micVol);
+      voice.onGate(setVoiceOpen);
+      voiceRef.current = voice;
+      setHasGate(voice.hasGate);
+      const micOut = ctx.createGain();
+      micOut.gain.value = 0;
+      micOutRef.current = micOut;
+      voice.output.connect(micOut).connect(mix);
 
-      const musicEl = new Audio();
-      musicEl.preload = "auto";
-      musicElRef.current = musicEl;
-      const musicSrc = ctx.createMediaElementSource(musicEl);
-      const musicGain = ctx.createGain();
-      musicGain.gain.value = state.current.musicVol;
-      musicGainRef.current = musicGain;
-      musicSrc.connect(musicGain);
-      musicGain.connect(mix);
-      musicGain.connect(ctx.destination); // you hear the songs (not your own voice, so no echo)
-      musicEl.ontimeupdate = () => setSongPos({ t: musicEl.currentTime, d: musicEl.duration || 0 });
-      musicEl.onended = () => {
-        if (state.current.auto) nextSong();
-        else {
-          state.current.songId = "";
-          setSong(null);
-          tellServerSong("");
-        }
-      };
+      // Music bus (volume, dip while talking, silent during ads) → mix + your speakers
+      const bus = ctx.createGain();
+      bus.gain.value = state.current.musicVol;
+      musicBusRef.current = bus;
+      bus.connect(mix);
+      bus.connect(ctx.destination);
 
-      // Mic level meter (a timer, so it keeps working in a background tab)
-      const buf = new Uint8Array(analyser.fftSize);
+      const decks: Deck[] = [0, 1].map((i) => {
+        const el = new Audio();
+        el.preload = "auto";
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        ctx.createMediaElementSource(el).connect(gain).connect(bus);
+        const deck: Deck = { el, gain, token: 0, track: null, autoFired: false };
+        el.ontimeupdate = () => {
+          if (activeRef.current !== i || !deck.track) return;
+          const d = el.duration;
+          setSongPos({ t: el.currentTime, d: Number.isFinite(d) ? d : 0 });
+          // start the next song early so the two overlap (crossfade)
+          const lead = Math.max(state.current.fade, 0.3);
+          if (state.current.auto && !deck.autoFired && Number.isFinite(d) && d > lead + 2 && d - el.currentTime <= lead) {
+            deck.autoFired = true;
+            void playNext();
+          }
+        };
+        el.onended = () => {
+          if (activeRef.current !== i || !deck.track || deck.autoFired) return;
+          deck.autoFired = true;
+          if (state.current.auto) void playNext();
+          else {
+            deck.track = null;
+            setSong(null);
+            tellServerSong("");
+          }
+        };
+        return deck;
+      });
+      decksRef.current = decks;
+      activeRef.current = 0;
+
+      // Ads player: straight to the mix + your speakers (not affected by the dip)
+      const adEl = new Audio();
+      adEl.preload = "auto";
+      const adGain = ctx.createGain();
+      ctx.createMediaElementSource(adEl).connect(adGain);
+      adGain.connect(mix);
+      adGain.connect(ctx.destination);
+      adElRef.current = adEl;
+
+      // Mic level meter (a timer keeps working in a background tab)
+      const buf = new Uint8Array(voice.analyser.fftSize);
       meterTimerRef.current = setInterval(() => {
-        analyser.getByteTimeDomainData(buf);
+        voice.analyser.getByteTimeDomainData(buf);
         let peak = 0;
         for (const v of buf) peak = Math.max(peak, Math.abs(v - 128) / 128);
         setMicLevel(peak);
@@ -310,13 +553,15 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
       const res = await fetch(`/api/stations/${stationId}/live`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "start", mimeType: mime }),
+        body: JSON.stringify({ action: "start", mimeType: mime, record }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not go live");
 
       const rec = new MediaRecorder(mix.stream, { mimeType: mime, audioBitsPerSecond: 128000 });
       recorderRef.current = rec;
+      mimeRef.current = mime;
+      seqRef.current = 0;
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
           queueRef.current.push(e.data);
@@ -327,8 +572,8 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
       setPhase("live");
       startedAtRef.current = Date.now();
       setElapsed(0);
-      rec.start(1000);
-      // Toggle mode: mic starts ON so you can talk straight away.
+      setSlowNet(false);
+      rec.start(500);
       setMicOn(micMode === "toggle");
     } catch (err) {
       cleanup();
@@ -346,25 +591,39 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
 
   function stopShow(message?: string) {
     phaseRef.current = "idle";
-    fetch(`/api/stations/${stationId}/live`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "stop" }),
-    }).catch(() => {});
+    // send what is still waiting, then hang up
+    const rest = queueRef.current.splice(0);
+    const finish = () =>
+      fetch(`/api/stations/${stationId}/live`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "stop" }),
+      })
+        .catch(() => null)
+        .then(() => {
+          // the recorded show appears in the list below once it is saved
+          if (record && !message) setTimeout(() => window.dispatchEvent(new Event("openradio:recordings")), 1500);
+        });
+    if (rest.length && !message) {
+      fetch(`/api/stations/${stationId}/live/chunk`, {
+        method: "POST",
+        body: new Blob(rest, { type: mimeRef.current }),
+        headers: { "x-chunk-seq": String(++seqRef.current) },
+      })
+        .catch(() => null)
+        .finally(() => void finish());
+    } else {
+      void finish();
+    }
     cleanup();
-    state.current.songId = "";
     setSong(null);
     setMicOn(false);
     setMicLevel(0);
+    setVoiceOpen(false);
+    setAdPlaying(null);
     setPhase("idle");
     if (message) setError(message);
   }
-
-  useEffect(() => {
-    if (phase !== "live") return;
-    const t = setInterval(() => setElapsed((Date.now() - startedAtRef.current) / 1000), 500);
-    return () => clearInterval(t);
-  }, [phase]);
 
   const live = phase === "live";
   const holdProps =
@@ -380,9 +639,13 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
         }
       : { onClick: () => setMicOn((v) => !v) };
 
-  return (
-    <div className="easy-live">
-      {!live ? (
+  const adsPanel = (
+    <AdsPanel stationId={stationId} initialAds={initialAds} live={live} playing={adPlaying} onPlay={playAd} onStop={() => stopAd(true)} />
+  );
+
+  if (!live) {
+    return (
+      <div className="easy-studio">
         <section className="easy-card easy-live-start">
           <h2>Go live on {stationName}</h2>
           <ol className="easy-steps">
@@ -390,9 +653,13 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
             <li>Choose how your microphone works (you can change it later):</li>
           </ol>
           <MicModePicker value={micMode} onChange={setMicMode} />
+          <label className="easy-check">
+            <input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />
+            Record my show, so I can play it again later or put it on my podcast
+          </label>
           <ol className="easy-steps" start={3}>
             <li>Press <strong>Go live</strong> and allow the microphone when your browser asks.</li>
-            <li>While you are live, your radio plays <strong>you and the songs you pick here</strong>. When you press <strong>End show</strong>, it goes back to its non-stop music.</li>
+            <li>While you are live, your radio plays <strong>only you and the songs and ads you pick here</strong>. When you press <strong>End show</strong>, it goes back to its non-stop music.</li>
           </ol>
           {error ? <p className="easy-error" role="alert">{error}</p> : null}
           <button type="button" className="easy-btn easy-btn-live easy-btn-xl" onClick={goLive} disabled={phase !== "idle"}>
@@ -400,117 +667,167 @@ export function LiveStudio({ stationId, stationName, tracks }: { stationId: stri
             {phase === "starting" ? "Connecting… (up to 15 seconds)" : "Go live"}
           </button>
         </section>
-      ) : (
-        <section className="easy-card easy-live-on" aria-live="polite">
-          <div className="easy-live-banner">
-            <span className="easy-onair-big"><span className="easy-lamp is-on" aria-hidden="true" /> YOU ARE LIVE</span>
-            <span className="easy-clock">{fmt(elapsed)}</span>
-            <button type="button" className="easy-btn easy-btn-danger" onClick={() => stopShow()}>
-              <Icon name="x" size={18} /> End show
-            </button>
-          </div>
-          <p className="easy-hint">Listeners hear you about 10–20 seconds later. That is normal for online radio.</p>
+        {adsPanel}
+      </div>
+    );
+  }
 
-          <div className="easy-mic">
-            <button
-              type="button"
-              className={`easy-btn easy-btn-xl easy-mic-btn ${micOn ? "is-on" : ""}`}
-              aria-pressed={micOn}
-              {...holdProps}
-            >
-              <Icon name={micOn ? "mic" : "mute"} size={28} />
-              {micMode === "hold"
-                ? micOn
-                  ? "Talking… (let go to stop)"
-                  : "Hold to talk"
-                : micOn
-                  ? "Mic ON – click to turn off"
-                  : "Mic OFF – click to talk"}
-            </button>
+  return (
+    <div className="easy-studio is-live">
+      <section className="easy-card easy-live-on" aria-live="polite">
+        <div className="easy-live-banner">
+          <span className="easy-onair-big"><span className="easy-lamp is-on" aria-hidden="true" /> YOU ARE LIVE</span>
+          {record ? <span className="easy-rec">● REC</span> : null}
+          <span className="easy-clock">{fmt(elapsed)}</span>
+          <button type="button" className="easy-btn easy-btn-danger" onClick={() => stopShow()}>
+            <Icon name="x" size={18} /> End show
+          </button>
+        </div>
+        <p className="easy-hint">Listeners hear you a few seconds later (usually 5–10 s). That is normal for online radio.</p>
+        {slowNet ? (
+          <p className="easy-warn" role="status">
+            Your internet is slow right now, so listeners may hear small gaps. Close other tabs or videos, or move closer to your Wi-Fi.
+          </p>
+        ) : null}
+
+        <div className="easy-mic">
+          <button
+            type="button"
+            className={`easy-btn easy-btn-xl easy-mic-btn ${micOn ? "is-on" : ""}`}
+            aria-pressed={micOn}
+            {...holdProps}
+          >
+            <Icon name={micOn ? "mic" : "mute"} size={28} />
+            {micMode === "hold"
+              ? micOn
+                ? "Talking… (let go to stop)"
+                : "Hold to talk"
+              : micOn
+                ? "Mic ON: listeners hear you. Click to turn off"
+                : "Mic OFF: listeners hear only music. Click to talk"}
+          </button>
+          <div className="easy-meter-row">
             <div className="easy-meter" aria-label="Microphone level">
-              <span style={{ width: `${micOn ? Math.min(100, micLevel * 160) : 0}%` }} />
+              <span style={{ width: `${Math.min(100, micLevel * 160)}%` }} className={voiceOpen ? "is-voice" : ""} />
             </div>
-            <div className="easy-mic-row">
-              <MicModePicker
-                value={micMode}
-                onChange={(m) => {
-                  setMicMode(m);
-                  setMicOn(false);
-                }}
-              />
-              <label className="easy-check">
-                <input type="checkbox" checked={duck} onChange={(e) => setDuck(e.target.checked)} />
-                Lower the music while the mic is on
-              </label>
-            </div>
-            {micMode === "hold" ? <p className="easy-hint">Tip: on a computer you can also hold the <strong>Space</strong> bar to talk.</p> : null}
+            <span className={`easy-voice-tag ${voiceOpen && micOn ? "is-on" : ""}`}>{voiceOpen ? "Voice" : "Quiet"}</span>
           </div>
+          <div className="easy-mic-row">
+            <MicModePicker
+              value={micMode}
+              onChange={(m) => {
+                setMicMode(m);
+                setMicOn(false);
+              }}
+            />
+            <label className="easy-check">
+              <input type="checkbox" checked={duck} onChange={(e) => setDuck(e.target.checked)} />
+              Lower the music while the mic is on
+            </label>
+          </div>
+          <div className="easy-mic-row">
+            <label className="easy-inline">
+              Clean-up of clicks &amp; background noise
+              <select value={noiseFilter} onChange={(e) => setNoiseFilter(e.target.value as NoiseFilter)}>
+                <option value="normal">Normal (recommended)</option>
+                <option value="strong">Strong (noisy room)</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <label className="easy-inline">
+              Mic volume
+              <input type="range" min={0.5} max={3} step={0.1} value={micVol} onChange={(e) => setMicVol(Number(e.target.value))} />
+            </label>
+          </div>
+          {!hasGate ? <p className="easy-hint">This browser cannot run the click/noise filter. Chrome or Edge give the cleanest voice.</p> : null}
+          {micMode === "hold" ? <p className="easy-hint">Tip: on a computer you can also hold the <strong>Space</strong> bar to talk.</p> : null}
+        </div>
 
-          {error ? <p className="easy-error" role="alert">{error}</p> : null}
+        {error ? <p className="easy-error" role="alert">{error}</p> : null}
 
-          <div className="easy-deck">
-            <h3>Music</h3>
-            {song ? (
-              <div className="easy-playing">
-                <Icon name="wave" size={20} />
-                <span className="easy-song-text">
-                  <strong>{song.title}</strong>
-                  <span>{fmt(songPos.t)} / {songPos.d ? fmt(songPos.d) : "…"}{paused ? " · paused" : ""}</span>
+        <div className="easy-deck">
+          <h3>Music</h3>
+          {song ? (
+            <div className="easy-playing">
+              <Icon name="wave" size={20} />
+              <span className="easy-song-text">
+                <strong>{song.title}</strong>
+                <span>
+                  {fmt(songPos.t)} / {songPos.d ? fmt(songPos.d) : "…"}
+                  {paused ? " · paused" : adPlaying ? " · paused for an ad" : ""}
                 </span>
-                <button type="button" className="easy-icon-btn" onClick={togglePause} aria-label={paused ? "Resume" : "Pause"}>
-                  <Icon name={paused ? "play" : "pause"} size={18} />
-                </button>
-                <button type="button" className="easy-btn" onClick={nextSong}>
-                  <Icon name="arrow-right" size={18} /> Next
-                </button>
-                <button type="button" className="easy-icon-btn" onClick={stopSong} aria-label="Stop music">
-                  <Icon name="x" size={16} />
-                </button>
-              </div>
-            ) : tracks.length > 0 ? (
-              <button type="button" className="easy-btn easy-btn-primary" onClick={() => (shuffle ? nextSong() : playSong(tracks[0]))}>
-                <Icon name="play" size={18} /> Start the music
+              </span>
+              <button type="button" className="easy-icon-btn" onClick={togglePause} aria-label={paused ? "Resume" : "Pause"}>
+                <Icon name={paused ? "play" : "pause"} size={18} />
               </button>
-            ) : null}
-            <div className="easy-deck-controls">
-              <label>
-                Music volume
-                <input type="range" min={0} max={1} step={0.05} value={musicVol} onChange={(e) => setMusicVol(Number(e.target.value))} />
-              </label>
-              <label className="easy-check">
-                <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-                Auto: play the next song when one ends
-              </label>
-              <label className="easy-check">
-                <input type="checkbox" checked={shuffle} onChange={(e) => setShuffle(e.target.checked)} />
-                Shuffle
-              </label>
+              <button type="button" className="easy-btn" onClick={() => void playNext()}>
+                <Icon name="arrow-right" size={18} /> Next
+              </button>
+              <button type="button" className="easy-icon-btn" onClick={stopMusic} aria-label="Stop music">
+                <Icon name="x" size={16} />
+              </button>
             </div>
-            {tracks.length === 0 ? (
-              <p className="easy-empty">You have no songs yet. Add some on the Music page.</p>
-            ) : (
-              <>
-                {tracks.length > 8 ? (
-                  <input className="easy-filter" placeholder="Find a song" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find a song" />
-                ) : null}
-                <ul className="easy-songs easy-songs-compact">
-                  {shown.map((t) => (
-                    <li key={t.id} className={song?.id === t.id ? "is-playing" : undefined}>
-                      <button type="button" className="easy-icon-btn" onClick={() => playSong(t)} aria-label={`Play ${t.title}`}>
-                        <Icon name={song?.id === t.id ? "wave" : "play"} size={18} />
-                      </button>
-                      <span className="easy-song-text">
-                        <strong>{t.title}</strong>
-                        {t.artist && t.artist !== "Unknown Artist" ? <span>{t.artist}</span> : null}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
+          ) : tracks.length > 0 ? (
+            <button type="button" className="easy-btn easy-btn-primary" onClick={() => void (shuffle ? playNext() : playSong(tracks[0]))}>
+              <Icon name="play" size={18} /> Start the music
+            </button>
+          ) : null}
+
+          <div className="easy-deck-controls">
+            <label>
+              Music volume
+              <input type="range" min={0} max={1} step={0.05} value={musicVol} onChange={(e) => setMusicVol(Number(e.target.value))} />
+            </label>
+            <label className="easy-check">
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+              Auto: play the next song when one ends
+            </label>
+            <label className="easy-check">
+              <input type="checkbox" checked={shuffle} onChange={(e) => setShuffle(e.target.checked)} />
+              Shuffle
+            </label>
+            <div className="easy-inline">
+              Change songs with
+              <div className="easy-chips" role="radiogroup" aria-label="Fade between songs">
+                {FADES.map((f) => (
+                  <button key={f.v} type="button" role="radio" aria-checked={fade === f.v} className={fade === f.v ? "is-on" : ""} onClick={() => setFade(f.v)}>
+                    {f.v === 0 ? f.label : `${f.label} fade`}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-        </section>
-      )}
+
+          <div className="easy-actions">
+            <button type="button" className="easy-btn" onClick={() => setShowUpload((v) => !v)} aria-expanded={showUpload}>
+              <Icon name="upload" size={18} /> {showUpload ? "Hide upload" : "Add songs now"}
+            </button>
+            {tracks.length > 8 ? (
+              <input className="easy-filter" placeholder="Find a song" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find a song" />
+            ) : null}
+          </div>
+          {showUpload ? <SongUploader stationId={stationId} /> : null}
+
+          {tracks.length === 0 ? (
+            <p className="easy-empty">You have no songs yet. Use &quot;Add songs now&quot; above.</p>
+          ) : (
+            <ul className="easy-songs easy-songs-compact">
+              {shown.map((t) => (
+                <li key={t.id} className={song?.id === t.id ? "is-playing" : undefined}>
+                  <button type="button" className="easy-icon-btn" onClick={() => void playSong(t)} aria-label={`Play ${t.title}`}>
+                    <Icon name={song?.id === t.id ? "wave" : "play"} size={18} />
+                  </button>
+                  <span className="easy-song-text">
+                    <strong>{t.title}</strong>
+                    {t.artist && t.artist !== "Unknown Artist" ? <span>{t.artist}</span> : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+      {adsPanel}
     </div>
   );
 }
@@ -527,5 +844,132 @@ function MicModePicker({ value, onChange }: { value: MicMode; onChange: (m: MicM
         <span>Mic is on only while you hold the button</span>
       </button>
     </div>
+  );
+}
+
+// ── Ads side panel ───────────────────────────────────────────────────────────
+function audioDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const a = new Audio();
+    let settled = false;
+    const done = (v: number | null) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(v);
+    };
+    a.preload = "metadata";
+    a.onloadedmetadata = () => done(Number.isFinite(a.duration) ? a.duration : null);
+    a.onerror = () => done(null);
+    setTimeout(() => done(null), 5000);
+    a.src = url;
+  });
+}
+
+function AdsPanel({
+  stationId,
+  initialAds,
+  live,
+  playing,
+  onPlay,
+  onStop,
+}: {
+  stationId: string;
+  initialAds: StudioAd[];
+  live: boolean;
+  playing: string | null;
+  onPlay: (ad: StudioAd) => void;
+  onStop: () => void;
+}) {
+  const [ads, setAds] = useState(initialAds);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  async function upload(files: FileList) {
+    setErr("");
+    setBusy(true);
+    for (const file of Array.from(files)) {
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("title", file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim());
+        const dur = await audioDuration(file);
+        if (dur) fd.append("durationSec", String(Math.round(dur)));
+        const res = await fetch(`/api/stations/${stationId}/ads`, { method: "POST", body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Upload failed");
+        setAds((prev) => [data.ad as StudioAd, ...prev]);
+      } catch (e) {
+        setErr(`${file.name}: ${e instanceof Error ? e.message : "Upload failed"}`);
+      }
+    }
+    setBusy(false);
+  }
+
+  async function remove(id: string) {
+    if (playing === id) onStop();
+    setConfirmId(null);
+    const res = await fetch(`/api/stations/${stationId}/ads/${id}`, { method: "DELETE" }).catch(() => null);
+    if (res?.ok) setAds((prev) => prev.filter((a) => a.id !== id));
+    else setErr("Could not delete that ad. Try again.");
+  }
+
+  return (
+    <aside className="easy-card easy-ads" aria-labelledby="ads-title">
+      <div className="easy-ads-head">
+        <h3 id="ads-title">Ads &amp; jingles</h3>
+        <button type="button" className="easy-btn" onClick={() => input.current?.click()} disabled={busy}>
+          <Icon name="upload" size={16} /> {busy ? "Uploading…" : "Upload"}
+        </button>
+      </div>
+      <p className="easy-hint">
+        {live
+          ? "Click an ad to play it on air. The music fades out and comes back when the ad ends."
+          : "Upload your ads once; they stay here until you delete them. Click one to listen (only you hear it until you go live)."}
+      </p>
+      {err ? <p className="easy-error" role="alert">{err}</p> : null}
+      {ads.length === 0 ? (
+        <p className="easy-empty">No ads yet.</p>
+      ) : (
+        <ul className="easy-ad-list">
+          {ads.map((ad) => (
+            <li key={ad.id} className={playing === ad.id ? "is-playing" : undefined}>
+              <button type="button" className="easy-ad-play" onClick={() => (playing === ad.id ? onStop() : onPlay(ad))}>
+                <Icon name={playing === ad.id ? "pause" : "play"} size={18} />
+                <span>
+                  <strong>{ad.title}</strong>
+                  <span>{playing === ad.id ? (live ? "On air now · click to stop" : "Playing · click to stop") : ad.durationSec ? fmt(ad.durationSec) : "Ad"}</span>
+                </span>
+              </button>
+              {confirmId === ad.id ? (
+                <span className="easy-confirm">
+                  <button type="button" className="easy-btn easy-btn-danger" onClick={() => void remove(ad.id)}>Delete</button>
+                  <button type="button" className="easy-btn" onClick={() => setConfirmId(null)}>Keep</button>
+                </span>
+              ) : (
+                <button type="button" className="easy-icon-btn" onClick={() => setConfirmId(ad.id)} aria-label={`Delete ${ad.title}`}>
+                  <Icon name="x" size={14} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac"
+        multiple
+        hidden
+        onChange={(e) => {
+          const f = e.target.files;
+          if (f?.length) void upload(f);
+          e.target.value = "";
+        }}
+      />
+    </aside>
   );
 }
