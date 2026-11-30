@@ -147,7 +147,7 @@ export function AdsPanel({
     } else setErr("Could not delete it. Try again.");
   }
 
-  const headId = `spots-${kind}-${big ? "page" : "studio"}`;
+  const headId = `spots-${kind === "jingle" ? "pad" : "list"}-${big ? "page" : "studio"}`;
 
   return (
     <section className={`easy-card easy-spots${big ? " is-big" : ""}${pad ? " is-pad" : ""}`} aria-labelledby={headId}>
