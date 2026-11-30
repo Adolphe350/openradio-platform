@@ -21,8 +21,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ sta
   // Only the user who started the show can feed it (checked inside).
   const seqHeader = req.headers.get("x-chunk-seq");
   const seq = seqHeader ? Number(seqHeader) : undefined;
-  if (!pushLiveChunk(stationId, user.id, buf, seq)) {
-    return NextResponse.json({ error: "The live show is not running" }, { status: 409 });
+  const result = pushLiveChunk(stationId, user.id, buf, seq, req.headers.get("x-live-session") ?? undefined);
+  if (result === "other") {
+    return NextResponse.json({ error: "You went live from another tab or device", reason: "other" }, { status: 409 });
+  }
+  if (result === "gone") {
+    return NextResponse.json({ error: "The live show is not running", reason: "gone" }, { status: 409 });
   }
   return NextResponse.json({ ok: true });
 }

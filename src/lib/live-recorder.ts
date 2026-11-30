@@ -113,8 +113,11 @@ async function finalize(id: string, file: string, durationSec: number) {
     await db.recording.delete({ where: { id } }).catch(() => {});
     return;
   }
+  // 128 kbps MP3: the file size gives the real length (Icecast also sends a
+  // few seconds from just before Record was pressed)
+  const fromSize = Math.round((size * 8) / 128_000);
   await db.recording
-    .update({ where: { id }, data: { status: "done", endedAt: new Date(), durationSec: Math.max(durationSec, 1), sizeBytes: size } })
+    .update({ where: { id }, data: { status: "done", endedAt: new Date(), durationSec: Math.max(fromSize || durationSec, 1), sizeBytes: size } })
     .catch(() => {});
 }
 

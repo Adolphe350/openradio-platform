@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import net from "net";
 
 import { db } from "@/lib/db";
@@ -67,7 +68,7 @@ export async function openHarborSocket(station: LiveStation, contentType: string
 // open and write the chunks into it. The app runs as a single Node process,
 // so an in-memory map is enough.
 
-type Session = { socket: net.Socket; userId: string; lastChunkAt: number; watchdog: NodeJS.Timeout; lastSeq: number };
+type Session = { socket: net.Socket; userId: string; lastChunkAt: number; watchdog: NodeJS.Timeout; lastSeq: number; token: string };
 
 const globalForLive = globalThis as unknown as { __openradioLive?: Map<string, Session> };
 const sessions = (globalForLive.__openradioLive ??= new Map<string, Session>());
@@ -93,7 +94,8 @@ export function stopLive(stationId: string) {
   setTimeout(() => s.socket.destroy(), 1000);
 }
 
-export async function startLive(stationId: string, userId: string, contentType: string) {
+/** Returns this show's token: only the browser tab holding it may send audio. */
+export async function startLive(stationId: string, userId: string, contentType: string): Promise<string> {
   stopLive(stationId);
   const station = await db.station.findUnique({
     where: { id: stationId },
@@ -131,6 +133,7 @@ export async function startLive(stationId: string, userId: string, contentType: 
     socket,
     userId,
     lastSeq: -1,
+    token: crypto.randomBytes(12).toString("hex"),
     lastChunkAt: Date.now(),
     watchdog: setInterval(() => {
       if (Date.now() - session.lastChunkAt > IDLE_MS) stopLive(stationId);
@@ -138,20 +141,23 @@ export async function startLive(stationId: string, userId: string, contentType: 
   };
   socket.on("close", () => endSession(stationId, session));
   sessions.set(stationId, session);
+  return session.token;
 }
 
 /**
  * seq = the browser's batch number. A retried batch that already arrived (its
  * reply got lost) is ignored, so audio never repeats or corrupts the stream.
  */
-export function pushLiveChunk(stationId: string, userId: string, chunk: Buffer, seq?: number): boolean {
+export function pushLiveChunk(stationId: string, userId: string, chunk: Buffer, seq?: number, token?: string): "ok" | "gone" | "other" {
   const s = sessions.get(stationId);
-  if (!s || s.userId !== userId || s.socket.destroyed) return false;
+  if (!s || s.userId !== userId || s.socket.destroyed) return "gone";
+  // another tab/device started a newer show: never mix two streams
+  if (token && token !== s.token) return "other";
   s.lastChunkAt = Date.now();
   if (seq !== undefined && Number.isFinite(seq)) {
-    if (seq <= s.lastSeq) return true;
+    if (seq <= s.lastSeq) return "ok";
     s.lastSeq = seq;
   }
   s.socket.write(chunk);
-  return true;
+  return "ok";
 }

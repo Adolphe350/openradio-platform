@@ -65,9 +65,9 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   }
 
   try {
-    await startLive(stationId, owned.user.id, mimeType);
+    const token = await startLive(stationId, owned.user.id, mimeType);
     await writeNowPlaying(stationId, "LIVE NOW");
-    return NextResponse.json({ live: true });
+    return NextResponse.json({ live: true, token });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Could not go live" },

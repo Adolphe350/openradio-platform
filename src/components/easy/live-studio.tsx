@@ -125,6 +125,7 @@ export function LiveStudio({
   const queueRef = useRef<Blob[]>([]);
   const mimeRef = useRef("");
   const seqRef = useRef(0);
+  const tokenRef = useRef("");
   const sendingRef = useRef(false);
   const phaseRef = useRef<Phase>("idle");
   const startedAtRef = useRef(0);
@@ -312,10 +313,16 @@ export function LiveStudio({
             const res = await fetch(`/api/stations/${stationId}/live/chunk`, {
               method: "POST",
               body,
-              headers: { "x-chunk-seq": String(seq) },
+              headers: { "x-chunk-seq": String(seq), "x-live-session": tokenRef.current },
             });
             if (res.status === 409 || res.status === 401) {
-              stopShow("Your live show stopped because the connection dropped. Press Go live to start again.");
+              const why = await res.json().catch(() => ({}));
+              stopShow(
+                why.reason === "other"
+                  ? "You went live from another tab or device, so this tab stopped. Use only one Go live page at a time (to listen, use \"What you hear: Like a listener\")."
+                  : "Your live show stopped because the connection dropped. Press Go live to start again.",
+                why.reason === "other",
+              );
               return;
             }
             ok = res.ok;
@@ -641,6 +648,7 @@ export function LiveStudio({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not go live");
+      tokenRef.current = String(data.token ?? "");
 
       const rec = new MediaRecorder(mix.stream, { mimeType: mime, audioBitsPerSecond: 128000 });
       recorderRef.current = rec;
@@ -673,7 +681,7 @@ export function LiveStudio({
     }
   }
 
-  function stopShow(message?: string) {
+  function stopShow(message?: string, takenOver = false) {
     phaseRef.current = "idle";
     const wasRecording = recording !== null;
     setRecording(null);
@@ -681,13 +689,14 @@ export function LiveStudio({
     // send what is still waiting, then hang up
     const rest = queueRef.current.splice(0);
     const finish = () =>
-      fetch(`/api/stations/${stationId}/live`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "stop" }),
-      })
-        .catch(() => null)
-        .then(() => {
+      (takenOver
+        ? Promise.resolve(null)
+        : fetch(`/api/stations/${stationId}/live`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "stop" }),
+          }).catch(() => null)
+      ).then(() => {
           // the recorded show appears in the list below once it is saved
           if (wasRecording) setTimeout(() => window.dispatchEvent(new Event("openradio:recordings")), 6000);
         });
@@ -695,7 +704,7 @@ export function LiveStudio({
       fetch(`/api/stations/${stationId}/live/chunk`, {
         method: "POST",
         body: new Blob(rest, { type: mimeRef.current }),
-        headers: { "x-chunk-seq": String(++seqRef.current) },
+        headers: { "x-chunk-seq": String(++seqRef.current), "x-live-session": tokenRef.current },
       })
         .catch(() => null)
         .finally(() => void finish());
