@@ -46,6 +46,20 @@ function cacheBustStreamUrl(streamUrl: string) {
   return streamUrl;
 }
 
+/**
+ * Station pages hand out the HLS address. Browsers without native HLS
+ * (Firefox, older desktop Chrome) cannot play it and showed "Stream
+ * unavailable", so give them the same station's MP3 stream instead:
+ * /stream/<name> resolves the station's real Icecast mount.
+ */
+function playableStreamUrl(audio: HTMLAudioElement, streamUrl: string) {
+  const hls = /\/api\/hls\/([^/?#]+)\/index\.m3u8(?:[?#].*)?$/;
+  if (!hls.test(streamUrl) || audio.canPlayType("application/vnd.apple.mpegurl") !== "") {
+    return streamUrl;
+  }
+  return streamUrl.replace(hls, "/stream/$1");
+}
+
 function normalizeConfig(input: Partial<PlayerConfig>): PlayerConfig | null {
   if (typeof input.streamUrl !== "string" || input.streamUrl.trim().length < 1) {
     return null;
@@ -208,7 +222,7 @@ export function PersistentPlayerHost() {
     // Stop any current playback first
     audio.pause();
 
-    const nextSrc = cacheBustStreamUrl(config.streamUrl);
+    const nextSrc = cacheBustStreamUrl(playableStreamUrl(audio, config.streamUrl));
     if (audio.src !== nextSrc) {
       audio.src = nextSrc;
       // Load only when the source actually changes. Re-loading an unchanged live
