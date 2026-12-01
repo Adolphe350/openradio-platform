@@ -58,7 +58,20 @@ export type LiqConfig = {
   schedules: ScheduleEntry[];
   timezone: string;
   bitrate?: number;
+  /**
+   * Seconds of quiet before AutoDJ skips to the next track (blank.skip).
+   * 0.35 suits music; spoken shows (drama, talk) pause longer than that
+   * between lines, so they need a longer value or every pause ends the episode.
+   */
+  maxBlankSec?: number;
 };
+
+/** Genres whose content is speech: natural pauses must not end the track. */
+const SPOKEN_GENRE = /\b(drama|talk|news|podcast|sermon|preach|story|stories|speech|ikinamico|audiobook)/i;
+
+export function maxBlankForGenre(genre: string | null | undefined): number {
+  return genre && SPOKEN_GENRE.test(genre) ? 8 : 0.35;
+}
 
 function liqEscape(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -371,7 +384,8 @@ export function generateLiqScript(cfg: LiqConfig): string {
 
   // ── Transitions ───────────────────────────────────────────────────────────
   lines.push(`# Skip silent gaps, short crossfade`);
-  lines.push(`radio = blank.skip(max_blank=0.35, threshold=-48.0, track_sensitive=false, radio)`);
+  const maxBlank = Math.min(60, Math.max(0.35, cfg.maxBlankSec ?? 0.35));
+  lines.push(`radio = blank.skip(max_blank=${maxBlank.toFixed(2)}, threshold=-48.0, track_sensitive=false, radio)`);
   lines.push(`radio = crossfade(duration=0.12, fade_in=0.04, fade_out=0.04, radio)`);
   lines.push(``);
   lines.push(`# Attach play-log handler`);

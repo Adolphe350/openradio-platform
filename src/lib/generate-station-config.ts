@@ -12,7 +12,7 @@ import { access, writeFile, mkdir, rm } from "fs/promises";
 import path from "path";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
-import { generateLiqScript, type LiqConfig } from "@/lib/liquidsoap";
+import { generateLiqScript, maxBlankForGenre, type LiqConfig } from "@/lib/liquidsoap";
 import { findWallpaper, overlayPaths, writeNowPlaying, writeOverlayName } from "@/lib/restream-files";
 import { normalizeStationTimeZone } from "@/lib/timezones";
 
@@ -175,6 +175,7 @@ export async function generateStationConfig(stationId: string): Promise<void> {
     timezone: normalizeStationTimeZone(station.timezone),
     bitrate: 128,
     adsEvery: 0,
+    maxBlankSec: maxBlankForGenre(station.genre),
   };
 
   // Auto ads: only when switched on AND there are ads to play
