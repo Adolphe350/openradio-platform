@@ -5,6 +5,14 @@ import { ScheduleSourceType } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { generateStationConfig } from "@/lib/generate-station-config";
+import { usablePlaylistsWhere } from "@/lib/playlist-access";
+
+/** A station may schedule its own playlists, its owner's shared ones and public ones. */
+async function assertUsablePlaylist(playlistId: string | null, stationId: string, ownerId: string) {
+  if (!playlistId) return;
+  const ok = await db.playlist.findFirst({ where: { id: playlistId, ...usablePlaylistsWhere(stationId, ownerId) }, select: { id: true } });
+  if (!ok) throw new Error("That playlist is not shared with this station");
+}
 
 function val(fd: FormData, k: string) {
   const v = fd.get(k);
@@ -67,6 +75,7 @@ export async function createScheduleBlockAction(fd: FormData) {
     : null;
 
   if (sourceType === "PLAYLIST" && !playlistId) throw new Error("Choose a playlist for this program");
+  await assertUsablePlaylist(playlistId, stationId, user.id);
   if (
     (sourceType === "PODCAST_EPISODE" || sourceType === "RECORDING" || sourceType === "TRACK") &&
     !sourceId
@@ -134,6 +143,7 @@ export async function updateScheduleBlockAction(fd: FormData) {
     : null;
 
   if (sourceType === "PLAYLIST" && !playlistId) throw new Error("Choose a playlist for this program");
+  await assertUsablePlaylist(playlistId, stationId, user.id);
   if (
     (sourceType === "PODCAST_EPISODE" || sourceType === "RECORDING" || sourceType === "TRACK") &&
     !sourceId

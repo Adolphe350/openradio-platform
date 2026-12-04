@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { stationTimezoneLabel } from "@/lib/timezones";
+import { usablePlaylistsWhere } from "@/lib/playlist-access";
 import { SchedulerGrid } from "./scheduler-grid";
 
 type Props = {
@@ -57,6 +58,12 @@ export default async function SchedulerPage({ params }: Props) {
     orderBy: { title: "asc" },
   });
 
+  const usable = await db.playlist.findMany({
+    where: usablePlaylistsWhere(station.id, user.id),
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, description: true, stationId: true, station: { select: { name: true } }, _count: { select: { tracks: true } } },
+  });
+
   return (
     <div className="station-page">
       <StationHeader
@@ -90,9 +97,10 @@ export default async function SchedulerPage({ params }: Props) {
             isActive: s.isActive,
             playlistName: s.playlist?.name ?? null,
           }))}
-          playlists={station.playlists.map((p) => ({
+          playlists={usable.map((p) => ({
             id: p.id,
-            name: p.name,
+            // shared playlists from another station (or another user) say where they come from
+            name: p.stationId === station.id ? p.name : `${p.name} (from ${p.station.name})`,
             description: p.description ?? undefined,
             trackCount: p._count.tracks,
           }))}

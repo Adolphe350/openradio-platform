@@ -15,6 +15,7 @@ import { generateUniqueMountPath } from "@/lib/mount";
 import { slugify } from "@/lib/slug";
 import { normalizeStationTimeZone } from "@/lib/timezones";
 import { UI_MODE_COOKIE } from "@/lib/ui-mode";
+import { normalizeSharing } from "@/lib/playlist-access";
 
 function val(fd: FormData, k: string) {
   const v = fd.get(k);
@@ -99,6 +100,25 @@ export async function deleteEasyTrackAction(fd: FormData) {
   const trackId = val(fd, "trackId");
   await owned(stationId, user.id);
   await db.track.deleteMany({ where: { id: trackId, stationId } });
+  await generateStationConfig(stationId).catch(() => {});
+  revalidatePath("/dashboard/easy/music");
+}
+
+/** Programme playlist settings: who can use it, and whether it mixes into the non-stop music. */
+export async function savePlaylistSettingsAction(fd: FormData) {
+  const user = await requireUser();
+  const stationId = val(fd, "stationId");
+  await owned(stationId, user.id);
+  const playlist = await db.playlist.findFirst({ where: { id: val(fd, "playlistId"), stationId }, select: { id: true, isDefault: true } });
+  if (!playlist) throw new Error("Playlist not found");
+  await db.playlist.update({
+    where: { id: playlist.id },
+    data: {
+      sharing: normalizeSharing(val(fd, "sharing")),
+      // Main Rotation IS the non-stop music, so it can never be switched off
+      autoDj: playlist.isDefault ? true : val(fd, "autoDj") === "1",
+    },
+  });
   await generateStationConfig(stationId).catch(() => {});
   revalidatePath("/dashboard/easy/music");
 }

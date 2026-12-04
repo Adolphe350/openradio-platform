@@ -126,6 +126,12 @@ model Playlist {
   name        String
   description String?
   isDefault   Boolean  @default(false)
+  /// false = a programme (drama series, talk shows…): its tracks never play in the
+  /// non-stop music (AutoDJ) unless they are also in Main Rotation; play it with a schedule
+  autoDj      Boolean  @default(true)
+  /// who can schedule it: "station" (only this station), "account" (all stations
+  /// of the same owner), "public" (every OpenRadio user)
+  sharing     String   @default("station")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

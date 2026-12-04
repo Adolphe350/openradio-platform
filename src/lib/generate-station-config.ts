@@ -15,6 +15,7 @@ import { env } from "@/lib/env";
 import { generateLiqScript, maxBlankForGenre, type LiqConfig } from "@/lib/liquidsoap";
 import { findWallpaper, overlayPaths, writeNowPlaying, writeOverlayName } from "@/lib/restream-files";
 import { normalizeStationTimeZone } from "@/lib/timezones";
+import { autoDjTracksWhere } from "@/lib/playlist-access";
 
 const LIQ_CONFIG_DIR = env.LIQ_CONFIG_DIR;
 const HARBOR_BASE_PORT = 9000;
@@ -216,7 +217,7 @@ export async function generateStationConfig(stationId: string): Promise<void> {
     : [];
 
   const fallbackAllTracks = await db.track.findMany({
-    where: { stationId },
+    where: autoDjTracksWhere(stationId),
     select: { filePath: true, fileUrl: true },
   });
   const allTrackLines = (defaultPlaylistLines.length > 0 ? defaultPlaylistLines : fallbackAllTracks

@@ -15,6 +15,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { autoDjTracksWhere } from "@/lib/playlist-access";
 
 export const dynamic = "force-dynamic";
 
@@ -47,12 +48,13 @@ async function getAutoDJTrack(stationId: string): Promise<string | null> {
       return pt.track.filePath || pt.track.fileUrl || null;
     }
   }
-  // Fallback: random track from all station tracks
-  const count = await db.track.count({ where: { stationId } });
+  // Fallback: random track from all station tracks, except programme playlists
+  const where = autoDjTracksWhere(stationId);
+  const count = await db.track.count({ where });
   if (count === 0) return null;
   const skip = Math.floor(Math.random() * count);
   const tracks = await db.track.findMany({
-    where: { stationId },
+    where,
     select: { filePath: true, fileUrl: true },
     skip,
     take: 1,

@@ -58,6 +58,9 @@ services:
       SUPER_ADMIN_EMAILS: ${SUPER_ADMIN_EMAILS:-}
     volumes:
       - uploads_data:/app/uploads
+      # S3 library (s3://iraady-storage2-content) mounted read-only on the host by
+      # mount-s3 (systemd radio-library.service): programmes play from S3, no copies
+      - /mnt/radio-library:/library:ro,rslave
       - liquidsoap_configs:/app/liquidsoap-configs
       - nginx_geo:/app/nginx-geo
       - icecast_acl:/app/icecast-acl
@@ -186,6 +189,9 @@ services:
       LIQ_POLL_SECRET: ${METRICS_POLL_SECRET:-openradio-internal}
     volumes:
       - uploads_data:/uploads:ro
+      # S3 library (s3://iraady-storage2-content) mounted read-only on the host by
+      # mount-s3 (systemd radio-library.service): programmes play from S3, no copies
+      - /mnt/radio-library:/library:ro,rslave
       - liquidsoap_configs:/configs:ro
 
 volumes:
